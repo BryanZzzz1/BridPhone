@@ -148,6 +148,8 @@ Activa la depuración USB en el teléfono, conecta el cable y elige **USB** en l
 
 ## 🛠️ Compilar
 
+📘 **[Guía de construcción y desarrollo en Windows](DESARROLLO.md)**: entorno, protocolo y cómo añadir funciones.
+
 ```bash
 cargo build --release --manifest-path pc/Cargo.toml   # PC
 gradle -p android assembleDebug                       # Android: JDK 17, SDK 35, Gradle 8.11.1

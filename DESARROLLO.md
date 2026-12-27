@@ -1,0 +1,194 @@
+# Guía de construcción y desarrollo (Windows)
+
+Cómo compilar PhoneBridge en Windows, cómo está hecho y dónde tocar para añadir funciones.
+
+> **Estado de la versión Windows:** compila (en GitHub Actions y con compilación cruzada desde Linux),
+> pero **nunca se ha ejecutado en un Windows real**. Trata el primer arranque como una prueba.
+
+## 1. Preparar el equipo
+
+| Herramienta | Para qué |
+|---|---|
+| [Git](https://git-scm.com/download/win) | Clonar el repositorio |
+| [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) con "Desarrollo para el escritorio con C++" | Enlazador y compilador de C que usa Rust |
+| [rustup](https://rustup.rs) (toolchain `stable-msvc`) | Programa del PC |
+| [Android Studio](https://developer.android.com/studio) | Solo si vas a modificar la app del móvil |
+| [VB-CABLE](https://vb-audio.com/Cable/) | Opcional: micrófono del teléfono |
+
+En PowerShell:
+
+```powershell
+git clone https://github.com/BryanZzzz1/BridPhone.git
+cd BridPhone
+```
+
+## 2. Compilar y ejecutar
+
+### Programa del PC
+
+```powershell
+cargo build --release --manifest-path pc/Cargo.toml
+.\pc\target\release\phonebridge.exe
+```
+
+El mismo ejecutable tiene dos modos: sin argumentos abre la **ventana** (y arranca el servicio si no está);
+con `daemon` es el **servicio**.
+
+Para depurar, ejecuta el servicio en una consola con una compilación de desarrollo; así ves los errores:
+
+```powershell
+cargo run --manifest-path pc/Cargo.toml -- daemon
+```
+
+y en otra consola la ventana:
+
+```powershell
+cargo run --manifest-path pc/Cargo.toml
+```
+
+En la versión `--release` no hay consola y el servicio arrancado por la ventana no muestra mensajes.
+Antes de recompilar, detén el servicio (página **Dispositivos → Detener el servicio**), o Windows no
+dejará sobrescribir el `.exe`.
+
+Al primer arranque, permite el acceso en el Firewall de Windows para **redes privadas**.
+
+### App Android
+
+Abre la carpeta `android` en Android Studio y pulsa *Run*. Necesita JDK 17 y SDK 35.
+Sin Android Studio, con Gradle 8.11.1: `gradle -p android assembleDebug`.
+
+Cada equipo firma con su propia clave de depuración: para instalar un APK compilado en otro equipo,
+desinstala antes el anterior y vuelve a vincular.
+
+## 3. Estructura
+
+```
+pc/src/
+  main.rs              elige ventana o servicio, y el archivo de plataforma
+  daemon.rs            protocolo, vinculación, permisos, TLS y UDP (común)
+  gui.rs               ventana egui (común)
+  platform/windows.rs  audio, teclado y ratón, redes, arranque y control local
+  platform/linux.rs    lo mismo para Linux (con media.rs e input.rs)
+
+android/app/src/main/java/dev/phonebridge/
+  MainActivity.kt      panel y páginas
+  BridgeService.kt     conexión y módulos en segundo plano
+  Modules.kt           micrófono, cámara y sensores
+  Net.kt               TLS y tipos de mensaje
+  Network.kt           comprobación de red
+  ScanActivity.kt      lector de QR
+  Ui.kt                estilo y touchpad
+```
+
+**Regla:** lo que dependa del sistema operativo va en `platform/`. `windows.rs` y `linux.rs` exponen las
+mismas funciones; si añades una en un archivo, añádela también en el otro (aunque no haga nada) o la
+compilación del otro sistema fallará.
+
+## 4. Protocolo
+
+El PC escucha en el puerto **8765**, TCP (TLS) y UDP.
+
+### Trama TLS
+
+`longitud u32 BE` · `tipo u8` · `datos` (la longitud incluye el byte de tipo)
+
+| Tipo | Nombre | Sentido | Contenido |
+|:-:|---|---|---|
+| 1 | CONTROL | ambos | texto de vinculación y `PING` |
+| 2 | AUDIO | PC → móvil | contador u64 + 960 bytes (48 kHz, estéreo, 16 bits, 5 ms) |
+| 3 | MIC | móvil → PC | 48 kHz, mono, 16 bits, 10 ms |
+| 4 | CAMERA | móvil → PC | una imagen JPEG |
+| 5 | INPUT | móvil → PC | `M dx dy` · `B l\|r\|m 0\|1` · `S pasos` · `K nombre` · `T texto` |
+| 6 | SENSOR | móvil → PC | `Nombre: valores\|Nombre: valores` |
+| 9 | PING | móvil → PC | solo UDP, para que el PC conozca la dirección del móvil |
+
+### Vinculación
+
+1. El móvil comprueba la huella SHA-256 del certificado del PC **antes** de enviar nada.
+2. Envía `PAIR <código> <id> <nombre>` la primera vez, o `HELLO <credencial> <id>` después.
+3. El PC responde `OK <credencial> <clave de sesión>`, `NO` o `BUSY`.
+
+El QR contiene `PB|<ip,ip,...>|<código>|<sha256 del certificado>`.
+
+### UDP (audio y micrófono por Wi-Fi)
+
+`tipo u8` · `contador u64 BE` · `datos cifrados + etiqueta`. AES-256-GCM con la clave de la sesión;
+el tipo es el dato autenticado y el nonce es `dirección (0 = PC, 1 = móvil)`, 3 ceros y el contador.
+Por USB (adb) todo viaja por TLS.
+
+### Otros puertos locales
+
+| Puerto | Uso |
+|---|---|
+| 8766 UDP | los sensores se reenvían a `127.0.0.1` para otros programas |
+| 8767 TCP | la ventana habla con el servicio (solo Windows, protegido con una clave) |
+
+## 5. Datos y variables
+
+Los datos se guardan en `%APPDATA%\phonebridge\`: `cert.pem` y `key.pem` (identidad del PC),
+`devices2` (teléfonos vinculados) y `allowed` (permisos). **No subas estos archivos al repositorio.**
+
+| Variable | Efecto |
+|---|---|
+| `PHONEBRIDGE_PORT` | cambia el puerto (la app Android usa siempre 8765) |
+| `XDG_CONFIG_HOME` | usa otra carpeta de datos, útil para pruebas |
+| `PHONEBRIDGE_ADB` | ruta a `adb.exe` |
+
+## 6. Qué falta en Windows
+
+Ordenado de más fácil a más difícil.
+
+| Tarea | Dónde | Pista |
+|---|---|---|
+| Icono en la bandeja | `windows.rs`, `serve()` | crate `tray-icon`; necesita un bucle de mensajes en su hilo |
+| Entrada en el menú Inicio | `windows.rs`, `ENTRIES` y `set_entry` | acceso directo en `%APPDATA%\Microsoft\Windows\Start Menu\Programs` |
+| Instalador | `packaging/windows/` | Inno Setup o WiX, y añadirlo a `.github/workflows/build.yml` |
+| Elegir qué salida capturar | `windows.rs`, `open_loopback` y `gui.rs`, página Audio | listar `output_devices()` de `cpal` |
+| Micrófono sin VB-CABLE o con otros cables | `windows.rs`, `open_cable` | hoy busca "CABLE Input" y solo admite muestras `f32` |
+| Webcam virtual | `windows.rs`, `camera()` | Windows 11: `MFCreateVirtualCamera`; alternativa: filtro DirectShow |
+
+### Problemas conocidos o probables
+
+- Si la salida predeterminada de Windows es **CABLE Input**, la captura incluirá también el micrófono
+  del teléfono y volverá a él como eco. Para usar ambas cosas a la vez hace falta poder elegir la salida
+  a capturar (tarea de la tabla).
+- Con la salida normal, el sonido se oye en el PC **y** en el teléfono.
+- El ejecutable no está firmado, así que SmartScreen puede avisar.
+
+## 7. Añadir una función nueva
+
+Ejemplo: un módulo de envío de archivos.
+
+1. **Protocolo:** nuevo tipo (por ejemplo `FILE = 7`) en `daemon.rs` y en `Net.kt`.
+2. **Servicio:** añade `"files"` a `MODULES` (y ajusta el tamaño del array) y trata el tipo en `Server::media`.
+   Los mensajes ya autenticados pueden medir hasta 2 MB: envía los archivos en trozos.
+3. **Plataforma:** si toca el sistema, función en `windows.rs` **y** en `linux.rs`.
+4. **Ventana:** nueva variante en `Page`, entrada en `PAGES` (ajusta su tamaño), icono en `icon()` y la
+   página. El panel muestra `PAGES[1..6]`: amplía ese rango.
+5. **Android:** variante en `Page` (`MainActivity.kt`), icono en `res/drawable`, su página, y el envío
+   desde `BridgeService` a través de la cola `outgoing`.
+
+Si el PC tiene que **enviar** datos al móvil, hoy solo lo hace con audio y vinculación: amplía también el
+bucle de recepción en `BridgeService.converse`, que ahora descarta cualquier otro tipo y limita los
+mensajes a 100 000 bytes (`Net.kt`).
+
+Trata todo lo que llega del móvil como no fiable: valida tamaños, y en archivos nunca uses el nombre
+recibido como ruta.
+
+## 8. Publicar cambios
+
+```powershell
+git checkout -b mi-funcion
+git add .
+git commit -m "Describe el cambio"
+git push -u origin mi-funcion
+```
+
+Abre un *pull request*: GitHub compila Linux, Windows y Android. Para publicar una versión, sube la
+versión en `pc/Cargo.toml` y en `android/app/build.gradle.kts`, ejecuta `cargo build` para actualizar
+`Cargo.lock` y, ya en `main`:
+
+```powershell
+git tag v0.6.0
+git push origin v0.6.0
+```
