@@ -1,91 +1,175 @@
-# PhoneBridge
+<div align="center">
 
-Usa tu teléfono Android como extensión de hardware del PC, por tu red local o por USB.
-El caso principal: **escuchar el audio de un PC sin Bluetooth en tus audífonos Bluetooth**, a través del móvil.
+# 📱 ⇄ 🖥️ PhoneBridge
 
-## Funciones
+**Tu teléfono Android como extensión de hardware del PC**
 
-| Función | Linux | Windows (experimental) |
-|---|---|---|
-| Audio del PC al teléfono | ✔ | ✔ |
-| Micrófono del teléfono | ✔ | con VB-CABLE |
-| Cámara como webcam | ✔ (v4l2loopback) | — |
-| Touchpad y teclado | ✔ (teclado `es`) | ✔ |
-| Sensores | ✔ | ✔ |
-| Vinculación por QR o código | ✔ | ✔ |
+Escucha el audio de un PC sin Bluetooth en tus audífonos Bluetooth, y usa además
+el micrófono, la cámara, la pantalla táctil y los sensores del móvil.
 
-## Instalación
+[![build](https://github.com/BryanZzzz1/BridPhone/actions/workflows/build.yml/badge.svg)](https://github.com/BryanZzzz1/BridPhone/actions/workflows/build.yml)
+![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624?logo=linux&logoColor=black)
+![Windows](https://img.shields.io/badge/Windows-experimental-0078D4)
+![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-PC-000000?logo=rust)
+![Kotlin](https://img.shields.io/badge/Kotlin-app-7F52FF?logo=kotlin&logoColor=white)
 
-Descarga los archivos desde la sección *Releases*.
+[Instalación](#-instalación) · [Primer uso](#-primer-uso) · [Funciones](#-funciones) · [Seguridad](#-seguridad) · [Compilar](#️-compilar)
 
-**CachyOS / Arch**
+<img src="docs/escritorio.png" alt="Panel de PhoneBridge en el escritorio" width="760">
 
-    sudo pacman -U phonebridge-*-x86_64.pkg.tar.zst
+</div>
 
-**Debian 12+ / Ubuntu 22.04+**
+---
 
-    sudo apt install ./phonebridge_*_amd64.deb
+## 🔗 Cómo funciona
 
-**Otras distribuciones** (glibc 2.35 o superior, x86_64)
+```mermaid
+flowchart LR
+    subgraph PC["🖥️ PC (sin Bluetooth)"]
+        A[Audio del sistema]
+        V[Micrófono y webcam virtuales]
+        I[Teclado y ratón]
+    end
+    subgraph TEL["📱 Teléfono Android"]
+        P[PhoneBridge]
+    end
+    H[🎧 Audífonos]
 
-    tar xzf phonebridge-*-linux-x86_64.tar.gz
-    sudo ./phonebridge-*/install.sh
+    A -- "Wi-Fi / LAN / USB · cifrado" --> P
+    P -- Bluetooth --> H
+    P -- "micrófono y cámara" --> V
+    P -- "touchpad y teclado" --> I
+```
 
-**Windows 10/11:** descomprime `phonebridge-windows-x86_64.zip` y ejecuta `phonebridge.exe`. Lee `LEEME.txt`.
+El PC puede estar conectado por **cable** y el teléfono por **Wi-Fi**: basta con que estén en el mismo router.
 
-**Android 10+:** instala `PhoneBridge.apk`.
+## ✨ Funciones
 
-## Primer uso
+| | Función | Linux | Windows |
+|:-:|---|:-:|:-:|
+| 🎧 | Audio del PC al teléfono | ✅ | ✅ |
+| 🎤 | Micrófono del teléfono | ✅ | ⚠️ con VB-CABLE |
+| 📷 | Cámara como webcam (frontal o trasera) | ✅ | ❌ |
+| 🖱️ | Touchpad, teclado y puntero aéreo | ✅ | ✅ |
+| 🧭 | Sensores | ✅ | ✅ |
+| 🔳 | Vinculación por QR o código | ✅ | ✅ |
+| 🔌 | Conexión por USB | ✅ | ✅ |
 
-1. Abre PhoneBridge en el PC. El servicio arranca solo y sigue en segundo plano al cerrar la ventana.
-2. En el móvil: **Conexión → Escanear QR**, y apunta a la página **Dispositivos** del PC.
-3. Conecta tus audífonos al móvil.
-4. Linux: en la página **Audio** activa "Enviar el sonido del PC al teléfono".
+> La versión de Windows es **experimental**: compila, pero todavía no se ha probado en un equipo real.
 
-El teléfono y el PC deben estar en el mismo router (el PC puede usar cable y el móvil Wi-Fi).
+## 📦 Instalación
 
-### Linux: ajustes que se hacen una sola vez
+Los instaladores están en [**Releases**](https://github.com/BryanZzzz1/BridPhone/releases).
+Si aún no hay ninguno, descárgalos desde la última ejecución en
+[**Actions**](https://github.com/BryanZzzz1/BridPhone/actions) (apartado *Artifacts*, requiere sesión en GitHub).
 
-- Webcam virtual: `sudo /usr/share/phonebridge/setup-camera.sh`
-  (en Debian/Ubuntu instala antes `v4l2loopback-dkms`; con `install.sh` la ruta es `/usr/local/share/phonebridge/`).
-- Firewall, si usas ufw (ajusta tu subred):
+<details open>
+<summary><b>Debian 12+ / Ubuntu 22.04+</b></summary>
 
-      sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
-      sudo ufw allow from 192.168.1.0/24 to any port 8765 proto udp
+```bash
+sudo apt install ./phonebridge_*_amd64.deb
+```
+</details>
 
-- Teclado y ratón: hace falta acceso de escritura a `/dev/uinput`.
+<details>
+<summary><b>CachyOS / Arch</b></summary>
 
-El control de teclado y ratón está **desactivado** hasta que lo permitas en la página Touchpad.
+Usa el `.tar.gz` (abajo), o crea el paquete nativo compilando en tu equipo (ver [Compilar](#️-compilar)):
 
-### USB
+```bash
+sudo pacman -U dist/phonebridge-*-x86_64.pkg.tar.zst
+```
+</details>
 
-Activa la depuración USB, conecta el cable y elige "USB" en la app. El PC necesita `adb`.
+<details>
+<summary><b>Otras distribuciones</b> (x86_64, glibc 2.35 o superior)</summary>
 
-## Seguridad
+```bash
+tar xzf phonebridge-*-linux-x86_64.tar.gz
+sudo ./phonebridge-*/install.sh
+```
+</details>
 
-TLS con certificado propio fijado por huella; audio y micrófono por Wi-Fi con AES-256-GCM.
-Es un protocolo propio **sin auditoría externa**: úsalo en redes de confianza y no expongas el puerto a Internet.
+<details>
+<summary><b>Windows 10 / 11</b></summary>
 
-## Compilar
+Descomprime `phonebridge-windows-x86_64.zip`, ejecuta `phonebridge.exe` y lee `LEEME.txt`.
+</details>
 
-    cargo build --release --manifest-path pc/Cargo.toml   # PC
-    gradle -p android assembleDebug                       # Android (JDK 17, SDK 35, Gradle 8.11.1)
-    sh packaging/linux/build-packages.sh pc/target/release/phonebridge
+<details>
+<summary><b>Android 10+</b></summary>
 
-Un binario compilado en una distribución reciente puede no arrancar en otra más antigua; los
-paquetes publicados se compilan contra glibc 2.35.
+Instala `PhoneBridge.apk` y permite la instalación desde esa fuente.
+</details>
 
-GitHub Actions genera todos los instaladores al subir una etiqueta:
+## 🚀 Primer uso
 
-    git tag v0.5.0 && git push origin v0.5.0
+1. Abre **PhoneBridge** en el PC. El servicio arranca solo y sigue en segundo plano al cerrar la ventana.
+2. En el móvil entra en **Conexión → Escanear QR** y apunta a la página **Dispositivos** del PC.
+3. Conecta tus audífonos Bluetooth al móvil.
+4. En Linux, activa **Audio → Enviar el sonido del PC al teléfono**.
 
-## Estructura
+<details>
+<summary><b>Ajustes de Linux que se hacen una sola vez</b></summary>
 
-    pc/         servicio y ventana (Rust); pc/src/platform/ separa Linux y Windows
-    android/    aplicación (Kotlin)
-    packaging/  instaladores
+**Webcam virtual** (en Debian/Ubuntu instala antes `v4l2loopback-dkms`):
 
-## Pendiente
+```bash
+sudo /usr/share/phonebridge/setup-camera.sh
+```
 
-Descubrimiento automático, compresión Opus, compartir archivos, notificaciones, vibración
-y webcam virtual en Windows.
+Con `install.sh` la ruta es `/usr/local/share/phonebridge/`.
+
+**Firewall** con ufw (ajusta tu subred):
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
+sudo ufw allow from 192.168.1.0/24 to any port 8765 proto udp
+```
+
+**Teclado y ratón:** hace falta acceso de escritura a `/dev/uinput`. El texto se escribe según la distribución `es`.
+</details>
+
+<details>
+<summary><b>Conexión por USB</b></summary>
+
+Activa la depuración USB en el teléfono, conecta el cable y elige **USB** en la app. El PC necesita `adb`.
+</details>
+
+## 🔒 Seguridad
+
+- TLS con certificado propio, fijado por su huella.
+- Audio y micrófono por Wi-Fi cifrados con AES-256-GCM.
+- El control de teclado y ratón está **desactivado** hasta que lo permitas.
+- Micrófono y cámara nunca se reactivan solos tras una reconexión.
+
+> ⚠️ Es un protocolo propio **sin auditoría externa**. Úsalo en redes de confianza y no expongas el puerto a Internet.
+
+## 🛠️ Compilar
+
+```bash
+cargo build --release --manifest-path pc/Cargo.toml   # PC
+gradle -p android assembleDebug                       # Android: JDK 17, SDK 35, Gradle 8.11.1
+sh packaging/linux/build-packages.sh pc/target/release/phonebridge
+```
+
+Un binario compilado en una distribución reciente puede no arrancar en una más antigua.
+GitHub Actions compila contra glibc 2.35 y publica una versión al subir una etiqueta:
+
+```bash
+git tag v0.5.0 && git push origin v0.5.0
+```
+
+| Carpeta | Contenido |
+|---|---|
+| `pc/` | Servicio y ventana en Rust; `pc/src/platform/` separa Linux y Windows |
+| `android/` | Aplicación en Kotlin |
+| `packaging/` | Instaladores |
+
+## 🗺️ Pendiente
+
+- [ ] Descubrimiento automático en la red
+- [ ] Compresión Opus
+- [ ] Compartir archivos, notificaciones y vibración
+- [ ] Webcam virtual en Windows
