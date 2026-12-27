@@ -1,0 +1,20 @@
+[package]
+name = "phonebridge"
+version = "0.5.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.38.1"
+qrcode = { version = "0.15.0", default-features = false }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
+ring = "0.17.14"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(unix)'.dependencies]
+evdev = "0.13.2"
+ksni = { version = "0.4.0", features = ["blocking"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"
+if-addrs = "0.13"
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }

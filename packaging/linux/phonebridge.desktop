@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneBridge
+Comment=El teléfono como extensión del PC
+Icon=audio-headphones
+Exec=phonebridge
+Categories=AudioVideo;Utility;

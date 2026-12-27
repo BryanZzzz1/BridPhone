@@ -1,0 +1,11 @@
+PhoneBridge para Windows (experimental, sin probar en un Windows real)
+
+1. Ejecuta phonebridge.exe. Si Windows SmartScreen avisa, es porque el programa no está firmado.
+2. Cuando el Firewall de Windows pregunte, permite el acceso en redes PRIVADAS.
+3. Instala PhoneBridge.apk en el teléfono y escanea el QR de la página Dispositivos.
+
+Audio: se envía lo que suena en la salida predeterminada.
+Micrófono: requiere VB-CABLE (https://vb-audio.com/Cable/); en tus programas elige "CABLE Output".
+Cámara: no hay webcam virtual en Windows todavía.
+USB: coloca adb.exe (y sus DLL) junto a phonebridge.exe, o ten adb en el PATH.
+El servicio sigue en segundo plano al cerrar la ventana; se detiene desde Dispositivos.
