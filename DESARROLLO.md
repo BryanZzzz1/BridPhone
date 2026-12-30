@@ -1,8 +1,9 @@
-# Guía de construcción y desarrollo (Windows)
+# Guía de construcción y desarrollo
 
-Cómo compilar PhoneBridge en Windows, cómo está hecho y dónde tocar para añadir funciones.
+Cómo compilar PhoneBridge (sobre todo en Windows), cómo está hecho y dónde tocar para añadir funciones.
+Al día con la versión 0.9.0.
 
-> Las funciones de las versiones 0.6.0 y 0.7.0 aún no se han probado en un Windows real.
+> Lo añadido desde la versión 0.6.0 aún no se ha probado en un Windows real.
 
 ## 1. Preparar el equipo
 
@@ -64,12 +65,23 @@ desinstala antes el anterior y vuelve a vincular.
 Con [Inno Setup 6](https://jrsoftware.org/isinfo.php), después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=0.6.0 packaging\windows\phonebridge.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=0.9.0 packaging\windows\phonebridge.iss
 ```
 
 Se genera en `dist\`. GitHub Actions también lo crea.
 
 Compilar opusic-sys (audio Opus) necesita además **CMake** (incluido en las Build Tools).
+
+### En Linux
+
+```bash
+cargo build --release --manifest-path pc/Cargo.toml
+cargo test --release --manifest-path pc/Cargo.toml
+sh packaging/linux/build-packages.sh pc/target/release/phonebridge   # deja los paquetes en dist/
+```
+
+`cargo test` no genera el ejecutable: compila también con `cargo build`. Desde Linux se puede comprobar que
+la versión de Windows compila con `--target x86_64-pc-windows-gnu` (hace falta ese *target* y MinGW).
 
 ## 3. Estructura
 
@@ -78,8 +90,10 @@ pc/src/
   main.rs              elige ventana o servicio, y el archivo de plataforma
   daemon.rs            protocolo, vinculación, permisos, TLS y UDP (común)
   gui.rs               ventana egui (común)
+  extras.rs            envío y recepción de archivos, y audio Opus (con pruebas)
   platform/windows.rs  audio, teclado y ratón, redes, arranque y control local
   platform/linux.rs    lo mismo para Linux (con media.rs e input.rs)
+  platform/vcam.rs     webcam virtual de Windows
 
 android/app/src/main/java/dev/phonebridge/
   MainActivity.kt      panel y páginas
@@ -88,6 +102,11 @@ android/app/src/main/java/dev/phonebridge/
   Net.kt               TLS y tipos de mensaje
   Network.kt           comprobación de red
   ScanActivity.kt      lector de QR
+  Discovery.kt         búsqueda del PC en la red
+  Files.kt             envío, recepción e historial de archivos
+  Gamepad.kt           mando Bluetooth y vibración
+  Notifications.kt     reenvío de notificaciones
+  Updater.kt           actualización de la propia app
   Ui.kt                estilo y touchpad
 ```
 
@@ -113,9 +132,13 @@ El PC escucha en el puerto **8765**, TCP (TLS) y UDP.
 | 6 | SENSOR | móvil → PC | `Nombre: valores\|Nombre: valores` |
 | 9 | PING | móvil → PC | solo UDP, para que el PC conozca la dirección del móvil |
 | 7 | AUDIO_OPUS | PC → móvil | contador u64 + un paquete Opus de 5 ms (si el móvil envía `CODEC opus`) |
-| 8 | FILE | ambos | `0` tamaño u64 + nombre · `1` datos · `2` fin |
+| 8 | FILE | ambos | `0` tamaño u64 + nombre · `1` datos · `2` fin · `3` cancelado |
 | 10 | NOTIFY | móvil → PC | `título\ncuerpo` |
-| 11 | VIBRATE | PC → móvil | vacío |
+| 11 | VIBRATE | PC → móvil | vacío: buscar el móvil · 4 bytes: fuerte, débil, duración u16 en ms (vibración del juego) |
+
+**Archivos:** van en trozos de 32 KiB, con un máximo de 4 GB por archivo y uno cada vez en cada sentido;
+los demás esperan en cola. Quien envía manda `3` al cancelar y el receptor borra lo que quedó a medias.
+El PC guarda en `Descargas/PhoneBridge`, sin sobrescribir; el móvil, en la misma carpeta de su almacenamiento.
 
 **Búsqueda:** el móvil difunde `PB?1` por UDP al puerto 8765 y cada PC responde `PB!|huella|nombre`.
 
@@ -140,6 +163,15 @@ Por USB (adb) todo viaja por TLS.
 | 8766 UDP | los sensores se reenvían a `127.0.0.1` para otros programas |
 | 8767 TCP | la ventana habla con el servicio (solo Windows, protegido con una clave) |
 
+### Órdenes entre la ventana y el servicio
+
+Una línea de texto por conexión: `status`, `send <ruta>`, `cancel` (cancela los envíos), `clear` (vacía el
+historial terminado), `allow <módulo> 0|1`, `output <nombre>`, `forget <id>`, `vibrate` y `quit`.
+
+`status` responde líneas separadas por tabuladores. Cada transferencia es una línea
+`file  entrante(0|1)  estado  bytes  total  nombre  detalle`, con estado `0` en espera, `1` en curso,
+`2` completada y `3` fallida; el detalle es la ruta guardada o el motivo del fallo.
+
 ## 5. Datos y variables
 
 Los datos se guardan en `%APPDATA%\phonebridge\`: `cert.pem` y `key.pem` (identidad del PC),
@@ -150,6 +182,7 @@ Los datos se guardan en `%APPDATA%\phonebridge\`: `cert.pem` y `key.pem` (identi
 | `PHONEBRIDGE_PORT` | cambia el puerto (la app Android usa siempre 8765) |
 | `XDG_CONFIG_HOME` | usa otra carpeta de datos, útil para pruebas |
 | `PHONEBRIDGE_ADB` | ruta a `adb.exe` |
+| `PHONEBRIDGE_SINK` | (Linux) nombre de la salida de audio virtual; las pruebas usan otro para no tocar la real |
 
 ## 6. Qué falta en Windows
 
@@ -170,20 +203,18 @@ Ordenado de más fácil a más difícil.
 
 ## 7. Añadir una función nueva
 
-Ejemplo: un módulo de envío de archivos.
-
-1. **Protocolo:** nuevo tipo (por ejemplo `FILE = 7`) en `daemon.rs` y en `Net.kt`.
-2. **Servicio:** añade `"files"` a `MODULES` (y ajusta el tamaño del array) y trata el tipo en `Server::media`.
-   Los mensajes ya autenticados pueden medir hasta 2 MB: envía los archivos en trozos.
+1. **Protocolo:** el siguiente tipo libre es `12`; decláralo en `daemon.rs` y en `Net.kt`.
+2. **Servicio:** si necesita permiso, añade el módulo a `MODULES` (y ajusta el tamaño del array) y trata
+   el tipo en `Server::media`. Los mensajes ya autenticados pueden medir hasta 2 MB.
 3. **Plataforma:** si toca el sistema, función en `windows.rs` **y** en `linux.rs`.
 4. **Ventana:** nueva variante en `Page`, entrada en `PAGES` (ajusta su tamaño), icono en `icon()` y la
-   página. El panel muestra `PAGES[1..6]`: amplía ese rango.
+   página. El panel muestra `PAGES[1..9]`: amplía ese rango.
 5. **Android:** variante en `Page` (`MainActivity.kt`), icono en `res/drawable`, su página, y el envío
    desde `BridgeService` a través de la cola `outgoing`.
 
-Si el PC tiene que **enviar** datos al móvil, hoy solo lo hace con audio y vinculación: amplía también el
-bucle de recepción en `BridgeService.converse`, que ahora descarta cualquier otro tipo y limita los
-mensajes a 100 000 bytes (`Net.kt`).
+Si el PC tiene que **enviar** datos al móvil, trata el tipo en el bucle de recepción de
+`BridgeService.converse` (hoy atiende audio, archivos y vibración). El móvil rechaza mensajes de más de
+100 000 bytes (`Net.kt`).
 
 Trata todo lo que llega del móvil como no fiable: valida tamaños, y en archivos nunca uses el nombre
 recibido como ruta.
@@ -202,10 +233,10 @@ git push -u origin mi-funcion
 ```
 
 Abre un *pull request*: GitHub compila Linux, Windows y Android. Para publicar una versión, sube la
-versión en `pc/Cargo.toml` y en `android/app/build.gradle.kts`, ejecuta `cargo build` para actualizar
+versión en `pc/Cargo.toml` y en `android/app/build.gradle.kts` (`versionName` y `versionCode`), ejecuta `cargo build` para actualizar
 `Cargo.lock` y, ya en `main`:
 
 ```powershell
-git tag v0.6.0
-git push origin v0.6.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```

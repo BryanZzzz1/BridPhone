@@ -58,7 +58,7 @@ El PC puede estar conectado por **cable** y el teléfono por **Wi-Fi**: basta co
 | 🔌 | Conexión por USB | ✅ | ✅ |
 | 🔎 | Búsqueda automática del PC en la red | ✅ | ✅ |
 | 🗜️ | Audio comprimido con Opus (opcional) | ✅ | ✅ |
-| 📁 | Enviar y recibir archivos | ✅ | ✅ |
+| 📁 | Enviar y recibir archivos, con progreso, cola e historial | ✅ | ✅ |
 | 📳 | Vibración del mando según el juego | ✅ | ✅ |
 | 🔔 | Notificaciones del teléfono en el PC y vibración | ✅ | ✅ |
 
@@ -160,7 +160,7 @@ Activa la depuración USB en el teléfono, conecta el cable y elige **USB** en l
 
 ## 🛠️ Compilar
 
-📘 **[Guía de construcción y desarrollo en Windows](DESARROLLO.md)**: entorno, protocolo y cómo añadir funciones.
+📘 **[Guía de construcción y desarrollo](DESARROLLO.md)**: entorno, protocolo y cómo añadir funciones.
 
 ```bash
 cargo build --release --manifest-path pc/Cargo.toml   # PC
@@ -172,7 +172,7 @@ Un binario compilado en una distribución reciente puede no arrancar en una más
 GitHub Actions compila contra glibc 2.35 y publica una versión al subir una etiqueta:
 
 ```bash
-git tag v0.5.0 && git push origin v0.5.0
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 | Carpeta | Contenido |
