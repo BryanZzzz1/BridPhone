@@ -36,6 +36,9 @@ const MODULES: [&str; 6] = ["mic", "camera", "input", "sensors", "files", "notif
 const IDLE: Duration = Duration::from_secs(8);
 
 /// Estado de un mando, con los botones y ejes de XInput.
+/// Aviso de vibración que el juego pide al mando: motor fuerte, motor suave y milisegundos.
+pub type Rumble = Arc<dyn Fn(u8, u8, u16) + Send + Sync>;
+
 pub struct Pad {
     pub buttons: u16,
     /// lx ly rx ry; arriba es positivo.
@@ -648,6 +651,12 @@ pub fn run() -> io::Result<()> {
     let udp = UdpSocket::bind(("0.0.0.0", port())).map_err(busy)?;
     let tcp = TcpListener::bind(("0.0.0.0", port())).map_err(busy)?;
     let (config, fingerprint, pin) = tls()?;
+    let (rumble_tx, rumble_rx) = sync_channel::<[u8; 4]>(8);
+    let rumble: Rumble = Arc::new(move |strong, weak, ms| {
+        let [a, b] = ms.to_be_bytes();
+        // Cola llena: se pierde una vibración antes que frenar al juego.
+        let _ = rumble_tx.try_send([strong, weak, a, b]);
+    });
     let server = Arc::new(Server {
         state: Mutex::new(State {
             code: new_code(),
@@ -665,13 +674,21 @@ pub fn run() -> io::Result<()> {
         }),
         mic: platform::microphone(),
         camera: platform::camera(),
-        input: Mutex::new(Input::new().map_err(|e| eprintln!("Sin teclado/ratón virtual: {e}")).ok()),
+        input: Mutex::new(Input::new(rumble.clone()).map_err(|e| eprintln!("Sin teclado/ratón virtual: {e}")).ok()),
         feed: UdpSocket::bind("127.0.0.1:0")?,
         incoming: Mutex::new(None),
         notices: notifier(),
         sending: AtomicBool::new(false),
     });
 
+    let s = server.clone();
+    thread::spawn(move || {
+        for effect in rumble_rx {
+            if let Some(c) = s.state.lock().unwrap().session.as_ref() {
+                let _ = c.out.try_send(frame(VIBRATE, &effect));
+            }
+        }
+    });
     let (s, u) = (server.clone(), udp.try_clone()?);
     thread::spawn(move || udp_loop(u, s));
     let s = server.clone();

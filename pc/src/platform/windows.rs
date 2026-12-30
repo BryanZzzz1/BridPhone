@@ -1,7 +1,7 @@
 //! Windows: WASAPI (captura de la salida), SendInput y control local por TCP con clave.
 //! La webcam usa el componente softcam.dll; el micrófono, VB-CABLE si está instalado.
 
-use crate::daemon::{port, Pad};
+use crate::daemon::{port, Pad, Rumble};
 
 #[path = "vcam.rs"]
 mod vcam;
@@ -354,17 +354,20 @@ pub fn gamepad_available() -> bool {
     vigem_client::Client::connect().is_ok()
 }
 
-fn new_pad() -> Result<vigem_client::Xbox360Wired<vigem_client::Client>, vigem_client::Error> {
+fn new_pad(rumble: Rumble) -> Result<vigem_client::Xbox360Wired<vigem_client::Client>, vigem_client::Error> {
     let client = vigem_client::Client::connect()?;
     let mut pad = vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
     pad.plugin()?;
     pad.wait_ready()?;
+    // La vibración que pide el juego; el hilo termina al retirar el mando.
+    pad.request_notification()?.spawn_thread(move |_, n| rumble(n.large_motor, n.small_motor, 10_000));
     Ok(pad)
 }
 
 pub struct Input {
     held: Vec<char>,
     pad: Option<vigem_client::Xbox360Wired<vigem_client::Client>>,
+    rumble: Rumble,
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
@@ -402,8 +405,8 @@ fn button(name: char, down: bool) {
 }
 
 impl Input {
-    pub fn new() -> io::Result<Self> {
-        Ok(Self { held: Vec::new(), pad: None })
+    pub fn new(rumble: Rumble) -> io::Result<Self> {
+        Ok(Self { held: Vec::new(), pad: None, rumble })
     }
 
     /// "M dx dy" | "B l|r|m 0|1" | "S pasos" | "K nombre" | "T texto"
@@ -462,7 +465,7 @@ impl Input {
 
     fn gamepad(&mut self, state: &Pad) {
         if self.pad.is_none() {
-            self.pad = new_pad().map_err(|e| eprintln!("Sin mando virtual (¿ViGEmBus?): {e}")).ok();
+            self.pad = new_pad(self.rumble.clone()).map_err(|e| eprintln!("Sin mando virtual (¿ViGEmBus?): {e}")).ok();
         }
         let Some(pad) = self.pad.as_mut() else { return };
         let [thumb_lx, thumb_ly, thumb_rx, thumb_ry] = state.sticks;
@@ -483,6 +486,7 @@ impl Input {
     pub fn release(&mut self) {
         // Al soltarlo, el controlador desconecta el mando virtual.
         self.pad = None;
+        (self.rumble)(0, 0, 0);
         for name in std::mem::take(&mut self.held) {
             button(name, false);
         }

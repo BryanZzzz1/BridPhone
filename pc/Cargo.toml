@@ -1,6 +1,6 @@
 [package]
 name = "phonebridge"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 
 [dependencies]
@@ -14,10 +14,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 [target.'cfg(unix)'.dependencies]
 evdev = "0.13.2"
 ksni = { version = "0.4.0", features = ["blocking"] }
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
 if-addrs = "0.13"
-vigem-client = "0.1.4"
+vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
 windows-sys = { version = "0.59", features = ["Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse"] }
 zune-jpeg = "0.4"

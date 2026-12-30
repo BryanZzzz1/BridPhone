@@ -375,11 +375,16 @@ class BridgeService : Service() {
                         type == AUDIO_OPUS && data.size > 8 ->
                             s.push(ByteBuffer.wrap(data).long, s.decode(data.copyOfRange(8, data.size)))
                         type == FILE -> incoming.accept(data)?.let { transfer = it }
-                        type == VIBRATE -> vibrate()
+                        type == VIBRATE && data.isEmpty() -> vibrate()
+                        type == VIBRATE && data.size == 4 -> Gamepad.rumble(
+                            this, data[0].toInt() and 0xff, data[1].toInt() and 0xff,
+                            (data[2].toInt() and 0xff shl 8) or (data[3].toInt() and 0xff)
+                        )
                     }
                 }
             } finally {
                 incoming.cancel()
+                Gamepad.rumble(this, 0, 0, 0)
                 s.link = null
                 s.udp = null
                 socket?.close()

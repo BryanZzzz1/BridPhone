@@ -1,0 +1,54 @@
+# Altavoz virtual "PhoneBridge" para Windows 11. Sale firmado solo con un certificado de prueba.
+name: driver
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/driver.yml', 'packaging/windows/driver/**']
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      # Base: Virtual Audio Driver (MIT y MS-PL), en una revisión fija.
+      - uses: actions/checkout@v4
+        with:
+          repository: VirtualDrivers/Virtual-Audio-Driver
+          ref: bb34fba15faf569a6ae9bdea360bc1cf4821354e
+          path: vad
+      - name: Poner el nombre PhoneBridge
+        shell: pwsh
+        run: |
+          $inx = "vad/Source/Main/VirtualAudioDriver.inx"
+          $text = Get-Content $inx -Raw -Encoding UTF8
+          foreach ($pair in @(
+              @('Virtual Audio Driver by MTT', 'PhoneBridge'),
+              @('Virtual Mic Driver by MTT', 'PhoneBridge Mic'),
+              @('"MikeTheTech"', '"PhoneBridge (base: MikeTheTech)"'))) {
+            if (-not $text.Contains($pair[0])) { throw "No se encontró $($pair[0])" }
+            $text = $text.Replace($pair[0], $pair[1])
+          }
+          Set-Content $inx $text -Encoding UTF8 -NoNewline
+      - uses: microsoft/setup-msbuild@v2
+      - name: Compilar
+        shell: pwsh
+        run: |
+          msbuild vad/VirtualAudioDriver.sln /p:Configuration=Release /p:Platform=x64 /p:SignMode=TestSign /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Reunir el paquete
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          $package = "vad/x64/Release/package"
+          Copy-Item "$package/*" dist
+          $signer = (Get-AuthenticodeSignature (Get-ChildItem dist/*.cat)).SignerCertificate
+          if (-not $signer) { throw "El catálogo no quedó firmado" }
+          Export-Certificate -Cert $signer -FilePath dist/PhoneBridge-prueba.cer | Out-Null
+          Copy-Item packaging/windows/driver/LEEME.txt, vad/LICENSE, vad/THIRD_PARTY_NOTICES.md dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneBridge-altavoz-windows
+          path: dist/*
+          if-no-files-found: error

@@ -59,6 +59,7 @@ El PC puede estar conectado por **cable** y el teléfono por **Wi-Fi**: basta co
 | 🔎 | Búsqueda automática del PC en la red | ✅ | ✅ |
 | 🗜️ | Audio comprimido con Opus (opcional) | ✅ | ✅ |
 | 📁 | Enviar y recibir archivos | ✅ | ✅ |
+| 📳 | Vibración del mando según el juego | ✅ | ✅ |
 | 🔔 | Notificaciones del teléfono en el PC y vibración | ✅ | ✅ |
 
 > En Windows la webcam virtual usa [softcam](https://github.com/tshino/softcam) (MIT).
@@ -102,6 +103,8 @@ sudo ./phonebridge-*/install.sh
 Ejecuta `PhoneBridge-<versión>-setup.exe`, o descomprime el `.zip` si prefieres la versión portable.
 
 **Altavoz propio:** instala [VB-CABLE](https://vb-audio.com/Cable/) y elige `CABLE Input` como salida en Windows.
+**Altavoz propio experimental:** GitHub Actions (flujo `driver`) genera un controlador "PhoneBridge" con firma de prueba;
+lee su [LEEME](packaging/windows/driver/LEEME.txt) antes: obliga a desactivar Secure Boot.
 **Mandos:** instala [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/latest).
 </details>
 
@@ -180,5 +183,4 @@ git tag v0.5.0 && git push origin v0.5.0
 
 ## 🗺️ Pendiente
 
-- [ ] Controlador de altavoz virtual propio para Windows
-- [ ] Vibración del mando según el juego
+- [ ] Firma de Microsoft para el altavoz virtual propio (hoy es de prueba)

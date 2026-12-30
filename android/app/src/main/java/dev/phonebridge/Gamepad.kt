@@ -1,5 +1,9 @@
 package dev.phonebridge
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -19,6 +23,31 @@ class Gamepad(private val send: (String) -> Unit) {
     private var last = ""
 
     companion object {
+        private var shaking: Vibrator? = null
+
+        private fun vibratorOf(context: Context): Vibrator {
+            val pad = InputDevice.getDeviceIds().asSequence()
+                .mapNotNull { InputDevice.getDevice(it) }
+                .firstOrNull { !it.isVirtual && isPad(it) }
+            @Suppress("DEPRECATION")
+            val own = if (Build.VERSION.SDK_INT >= 31) pad?.vibratorManager?.defaultVibrator else pad?.vibrator
+            // Si el mando no vibra, vibra el teléfono.
+            return own?.takeIf { it.hasVibrator() } ?: context.getSystemService(Vibrator::class.java)
+        }
+
+        /** Vibración pedida por el juego; fuerza 0 la detiene. */
+        fun rumble(context: Context, strong: Int, weak: Int, millis: Int) {
+            val force = maxOf(strong, weak)
+            if (force == 0 || millis == 0) {
+                shaking?.cancel()
+                shaking = null
+                return
+            }
+            val vibrator = vibratorOf(context)
+            shaking = vibrator
+            vibrator.vibrate(VibrationEffect.createOneShot(millis.toLong(), force.coerceIn(1, 255)))
+        }
+
         private val BUTTONS = mapOf(
             KeyEvent.KEYCODE_DPAD_UP to 0x0001, KeyEvent.KEYCODE_DPAD_DOWN to 0x0002,
             KeyEvent.KEYCODE_DPAD_LEFT to 0x0004, KeyEvent.KEYCODE_DPAD_RIGHT to 0x0008,

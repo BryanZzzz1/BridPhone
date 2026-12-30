@@ -1,0 +1,32 @@
+ALTAVOZ VIRTUAL "PhoneBridge" (experimental, solo Windows 11 de 64 bits)
+
+Lee esto antes de instalar. El controlador lleva una firma de PRUEBA, no de Microsoft.
+Para usarlo hay que desactivar Secure Boot y activar el modo de prueba, y eso:
+  - Impide jugar a juegos con anti-trampas, como Valorant o League of Legends (Vanguard).
+  - Permite que Windows cargue otros controladores de prueba: el equipo queda menos protegido.
+  - Un fallo en un controlador puede causar pantallazos azules. Nadie ha probado este todavía.
+Si no quieres eso, usa VB-CABLE: está firmado y hace la misma función.
+
+ANTES
+  - Si usas BitLocker o cifrado del dispositivo, guarda la clave de recuperación:
+    al cambiar Secure Boot, Windows puede pedirla.
+  - Crea un punto de restauración.
+
+INSTALAR
+1. En la BIOS/UEFI desactiva Secure Boot.
+2. PowerShell como administrador:
+       bcdedit /set testsigning on
+   Reinicia.
+3. PowerShell como administrador, dentro de esta carpeta:
+       certutil -addstore Root PhoneBridge-prueba.cer
+       certutil -addstore TrustedPublisher PhoneBridge-prueba.cer
+4. Administrador de dispositivos > Acción > Agregar hardware heredado > instalar
+   manualmente > Dispositivos de sonido > Usar disco > VirtualAudioDriver.inf
+5. En Configuración > Sonido elige "PhoneBridge" como salida.
+   El micrófono "PhoneBridge Mic" que aparece no se usa todavía.
+
+QUITAR
+1. Administrador de dispositivos: desinstala "PhoneBridge" y marca borrar el controlador.
+2. Abre certlm.msc y borra el certificado de prueba de las dos carpetas del paso 3.
+3. PowerShell como administrador:  bcdedit /set testsigning off
+4. Reinicia y vuelve a activar Secure Boot.

@@ -3,17 +3,22 @@
 use evdev::uinput::VirtualDevice;
 use evdev::{
     AbsInfo, AbsoluteAxisCode as A, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode as K,
-    RelativeAxisCode as R, UinputAbsSetup,
+    EventSummary, FFEffectCode, FFEffectKind, RelativeAxisCode as R, UInputCode, UinputAbsSetup,
 };
 use std::io;
 
-use super::super::daemon::Pad;
+use super::super::daemon::{Pad, Rumble};
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 pub struct Input {
     device: VirtualDevice,
     held: Vec<K>,
     /// Mando virtual; se crea al recibir el primer estado.
-    pad: Option<VirtualDevice>,
+    pad: Option<Arc<Mutex<VirtualDevice>>>,
+    rumble: Rumble,
 }
 
 const LETTERS: [K; 26] = [
@@ -119,6 +124,63 @@ const PAD_BUTTONS: [(u16, K); 11] = [
     (0x0080, K::BTN_THUMBR),
 ];
 
+/// Atiende la vibración: el juego sube efectos al mando y luego pide reproducirlos.
+/// Termina cuando se retira el mando.
+fn listen_rumble(pad: Weak<Mutex<VirtualDevice>>, rumble: Rumble) {
+    let mut effects: HashMap<u16, (u8, u8, u16)> = HashMap::new();
+    let mut next_id = 0u16;
+    while let Some(pad) = pad.upgrade() {
+        let mut device = pad.lock().unwrap();
+        let events: Vec<_> = device.fetch_events().map(|e| e.collect()).unwrap_or_default();
+        for event in events {
+            match event.destructure() {
+                EventSummary::UInput(request, UInputCode::UI_FF_UPLOAD, _) => {
+                    let Ok(mut upload) = device.process_ff_upload(request) else { continue };
+                    let effect = upload.effect();
+                    let mut id = upload.effect_id();
+                    if id < 0 {
+                        id = next_id as i16;
+                        next_id = (next_id + 1) % 16;
+                        upload.set_effect_id(id);
+                    }
+                    let (strong, weak) = match effect.kind {
+                        FFEffectKind::Rumble { strong_magnitude, weak_magnitude } => {
+                            ((strong_magnitude >> 8) as u8, (weak_magnitude >> 8) as u8)
+                        }
+                        _ => (0, 0),
+                    };
+                    // Duración 0 significa "hasta que se pare".
+                    let ms = match effect.replay.length {
+                        0 => 10_000,
+                        n => n.min(10_000),
+                    };
+                    effects.insert(id as u16, (strong, weak, ms));
+                    upload.set_retval(0);
+                }
+                EventSummary::UInput(request, UInputCode::UI_FF_ERASE, _) => {
+                    let Ok(mut erase) = device.process_ff_erase(request) else { continue };
+                    effects.remove(&(erase.effect_id() as u16));
+                    erase.set_retval(0);
+                }
+                EventSummary::ForceFeedback(_, code, value) => {
+                    if let Some(&(strong, weak, ms)) = effects.get(&code.0) {
+                        if value > 0 {
+                            rumble(strong, weak, ms);
+                        } else {
+                            rumble(0, 0, 0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        drop(device);
+        drop(pad);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rumble(0, 0, 0);
+}
+
 fn new_pad() -> io::Result<VirtualDevice> {
     let mut keys = AttributeSet::<K>::new();
     for (_, key) in PAD_BUTTONS {
@@ -141,11 +203,17 @@ fn new_pad() -> io::Result<VirtualDevice> {
     ] {
         builder = builder.with_absolute_axis(&UinputAbsSetup::new(axis, AbsInfo::new(0, min, max, 0, 0, 0)))?;
     }
-    builder.build()
+    let mut effects = AttributeSet::<FFEffectCode>::new();
+    effects.insert(FFEffectCode::FF_RUMBLE);
+    let device = builder.with_ff(&effects)?.with_ff_effects_max(16).build()?;
+    // Lectura sin bloqueo, para poder emitir desde el otro hilo.
+    // SAFETY: descriptor válido mientras viva `device`.
+    unsafe { libc::fcntl(device.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    Ok(device)
 }
 
 impl Input {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(rumble: Rumble) -> io::Result<Self> {
         let mut keys = AttributeSet::<K>::new();
         for code in 1..=248 {
             keys.insert(K::new(code));
@@ -162,7 +230,7 @@ impl Input {
             .with_keys(&keys)?
             .with_relative_axes(&axes)?
             .build()?;
-        Ok(Self { device, held: Vec::new(), pad: None })
+        Ok(Self { device, held: Vec::new(), pad: None, rumble })
     }
 
     fn key(&mut self, key: K, down: bool) {
@@ -226,7 +294,12 @@ impl Input {
 
     fn gamepad(&mut self, state: &Pad) {
         if self.pad.is_none() {
-            self.pad = new_pad().map_err(|e| eprintln!("Sin mando virtual: {e}")).ok();
+            self.pad = new_pad().map_err(|e| eprintln!("Sin mando virtual: {e}")).ok().map(|pad| {
+                let pad = Arc::new(Mutex::new(pad));
+                let (weak, rumble) = (Arc::downgrade(&pad), self.rumble.clone());
+                std::thread::spawn(move || listen_rumble(weak, rumble));
+                pad
+            });
         }
         let Some(pad) = self.pad.as_mut() else { return };
         let bit = |mask: u16| (state.buttons & mask != 0) as i32;
@@ -248,7 +321,7 @@ impl Input {
         ] {
             events.push(InputEvent::new(EventType::ABSOLUTE.0, axis.0, value));
         }
-        let _ = pad.emit(&events);
+        let _ = pad.lock().unwrap().emit(&events);
     }
 
     /// Suelta los botones que quedaran pulsados al perderse la conexión.
