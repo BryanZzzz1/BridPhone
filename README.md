@@ -184,3 +184,4 @@ git tag v0.5.0 && git push origin v0.5.0
 ## 🗺️ Pendiente
 
 - [ ] Firma de Microsoft para el altavoz virtual propio (hoy es de prueba)
+- [ ] Escritorio del móvil en el PC por Wi-Fi (o USB) con [scrcpy](https://github.com/Genymobile/scrcpy): botón en la ventana, emparejamiento de la depuración inalámbrica y pantalla virtual
