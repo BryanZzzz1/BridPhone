@@ -2,8 +2,7 @@
 
 Cómo compilar PhoneBridge en Windows, cómo está hecho y dónde tocar para añadir funciones.
 
-> **Estado de la versión Windows:** compila (en GitHub Actions y con compilación cruzada desde Linux),
-> pero **nunca se ha ejecutado en un Windows real**. Trata el primer arranque como una prueba.
+> Las funciones nuevas de la 0.6.0 (elegir salida, mandos, instalador) aún no se han probado en un Windows real.
 
 ## 1. Preparar el equipo
 
@@ -60,6 +59,16 @@ Sin Android Studio, con Gradle 8.11.1: `gradle -p android assembleDebug`.
 Cada equipo firma con su propia clave de depuración: para instalar un APK compilado en otro equipo,
 desinstala antes el anterior y vuelve a vincular.
 
+### Instalador
+
+Con [Inno Setup 6](https://jrsoftware.org/isinfo.php), después de compilar:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=0.6.0 packaging\windows\phonebridge.iss
+```
+
+Se genera en `dist\`. GitHub Actions también lo crea.
+
 ## 3. Estructura
 
 ```
@@ -98,7 +107,7 @@ El PC escucha en el puerto **8765**, TCP (TLS) y UDP.
 | 2 | AUDIO | PC → móvil | contador u64 + 960 bytes (48 kHz, estéreo, 16 bits, 5 ms) |
 | 3 | MIC | móvil → PC | 48 kHz, mono, 16 bits, 10 ms |
 | 4 | CAMERA | móvil → PC | una imagen JPEG |
-| 5 | INPUT | móvil → PC | `M dx dy` · `B l\|r\|m 0\|1` · `S pasos` · `K nombre` · `T texto` |
+| 5 | INPUT | móvil → PC | `M dx dy` · `B l\|r\|m 0\|1` · `S pasos` · `K nombre` · `T texto` · `G botones lx ly rx ry lt rt` |
 | 6 | SENSOR | móvil → PC | `Nombre: valores\|Nombre: valores` |
 | 9 | PING | móvil → PC | solo UDP, para que el PC conozca la dirección del móvil |
 
@@ -142,17 +151,14 @@ Ordenado de más fácil a más difícil.
 |---|---|---|
 | Icono en la bandeja | `windows.rs`, `serve()` | crate `tray-icon`; necesita un bucle de mensajes en su hilo |
 | Entrada en el menú Inicio | `windows.rs`, `ENTRIES` y `set_entry` | acceso directo en `%APPDATA%\Microsoft\Windows\Start Menu\Programs` |
-| Instalador | `packaging/windows/` | Inno Setup o WiX, y añadirlo a `.github/workflows/build.yml` |
-| Elegir qué salida capturar | `windows.rs`, `open_loopback` y `gui.rs`, página Audio | listar `output_devices()` de `cpal` |
+| Crear el altavoz virtual sin programas de terceros | controlador nuevo | requiere firma de Microsoft |
 | Micrófono sin VB-CABLE o con otros cables | `windows.rs`, `open_cable` | hoy busca "CABLE Input" y solo admite muestras `f32` |
 | Webcam virtual | `windows.rs`, `camera()` | Windows 11: `MFCreateVirtualCamera`; alternativa: filtro DirectShow |
 
 ### Problemas conocidos o probables
 
-- Si la salida predeterminada de Windows es **CABLE Input**, la captura incluirá también el micrófono
-  del teléfono y volverá a él como eco. Para usar ambas cosas a la vez hace falta poder elegir la salida
-  a capturar (tarea de la tabla).
-- Con la salida normal, el sonido se oye en el PC **y** en el teléfono.
+- El micrófono no usa el cable que se está capturando (habría eco): para altavoz y micrófono a la vez hacen
+  falta dos cables virtuales.
 - El ejecutable no está firmado, así que SmartScreen puede avisar.
 
 ## 7. Añadir una función nueva
@@ -176,6 +182,10 @@ Trata todo lo que llega del móvil como no fiable: valida tamaños, y en archivo
 recibido como ruta.
 
 ## 8. Publicar cambios
+
+Para que la app se actualice sola, los APK publicados deben firmarse siempre con la misma clave: GitHub Actions
+la lee de los secretos `PHONEBRIDGE_KEYSTORE_B64` y `PHONEBRIDGE_KEYSTORE_PASSWORD` (alias `phonebridge`).
+Guarda una copia de la clave y no la subas al repositorio.
 
 ```powershell
 git checkout -b mi-funcion

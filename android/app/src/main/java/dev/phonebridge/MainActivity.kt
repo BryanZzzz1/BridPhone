@@ -1,6 +1,8 @@
 package dev.phonebridge
 
 import android.Manifest
+import android.net.Uri
+import android.content.pm.PackageInstaller
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -49,6 +51,7 @@ private enum class Page(val title: String, val hint: String, val icon: Int, val 
     MIC("Micrófono", "Voz hacia el PC", R.drawable.ic_mic, Color.rgb(244, 114, 182)),
     CAMERA("Cámara", "Webcam para el PC", R.drawable.ic_camera, Color.rgb(56, 189, 248)),
     TOUCHPAD("Touchpad", "Ratón y teclado", R.drawable.ic_touch, Color.rgb(251, 191, 36)),
+    GAMEPAD("Mando", "Joystick del PC", R.drawable.ic_gamepad, Color.rgb(167, 139, 250)),
     SENSORS("Sensores", "Movimiento", R.drawable.ic_sensors, Color.rgb(52, 211, 153)),
 }
 
@@ -197,6 +200,7 @@ class MainActivity : Activity() {
         onLeave()
         onLeave = {}
         onTick = {}
+        pad = null
         page = target
         column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -246,6 +250,7 @@ class MainActivity : Activity() {
             Page.CAMERA -> camera()
             Page.TOUCHPAD -> touchpad()
             Page.SENSORS -> sensors()
+            Page.GAMEPAD -> gamepad()
         }
         val pageTick = onTick
         onTick = {
@@ -298,6 +303,9 @@ class MainActivity : Activity() {
             }
             column.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
+        column.addView(button("Buscar actualizaciones · versión ${Updater.installed(this)}") {
+            checkUpdate(silent = false)
+        })
         onTick = {
             subtitles.forEach { (target, view) ->
                 val live = when (target) {
@@ -311,6 +319,7 @@ class MainActivity : Activity() {
                     Page.CONNECTION -> if (live) "Conectado" else "Sin conexión"
                     Page.AUDIO -> if (live) "Recibiendo" else "Parado"
                     Page.TOUCHPAD -> "Ratón y teclado"
+                    Page.GAMEPAD -> "Mando Bluetooth"
                     else -> if (live) "Activo" else "Apagado"
                 }
                 view.setTextColor(if (live) target.color else MUTED)
@@ -482,8 +491,8 @@ class MainActivity : Activity() {
         val detail = text("")
         card("ESTADO", detail)
         card(
-            "CALIDAD", options("latency", 1, listOf("Rápido", "Normal", "Estable")),
-            text("Rápido: menos retraso. Estable: menos cortes.")
+            "CALIDAD", options("latency2", 2, listOf("Mínima", "Rápido", "Normal", "Estable")),
+            text("Mínima y Rápido: menos retraso. Estable: menos cortes. Los audífonos Bluetooth añaden su propio retraso.")
         )
         card(
             "SALIDA", options("output", 0, listOf("Automática", "Altavoces")),
@@ -662,6 +671,38 @@ class MainActivity : Activity() {
         column.addView(text("Requiere el permiso de teclado y ratón activado en el PC.", 12f))
     }
 
+    // ---- mando ----
+
+    private var pad: Gamepad? = null
+
+    private fun gamepad() {
+        val controller = Gamepad { service?.input(it) }
+        val found = text("", 17f, TEXT)
+        val live = text("").apply { typeface = Typeface.MONOSPACE }
+        card("MANDO", found, live,
+            button("Ajustes de Bluetooth") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
+        card(
+            "CÓMO USARLO",
+            text("1. Empareja el mando con este teléfono por Bluetooth."),
+            text("2. En el PC permite teclado, ratón y mando."),
+            text("3. Deja esta página abierta mientras juegas; la pantalla no se apaga.")
+        )
+        pad = controller
+        onTick = {
+            val name = Gamepad.connectedName()
+            found.text = name ?: "No hay ningún mando conectado"
+            live.text = if (name == null) "" else controller.summary()
+        }
+        onLeave = { controller.reset() }
+    }
+
+    // Mientras la página Mando está abierta, sus botones van al PC y no mueven la app.
+    override fun dispatchKeyEvent(event: KeyEvent) =
+        pad?.key(event) == true || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent) =
+        pad?.motion(event) == true || super.dispatchGenericMotionEvent(event)
+
     // ---- sensores ----
 
     private fun sensors() {
@@ -675,6 +716,69 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- actualizaciones ----
+
+    private var checked = false
+
+    /** Con [silent] solo avisa si hay una versión nueva. */
+    private fun checkUpdate(silent: Boolean) {
+        thread {
+            val result = runCatching { Updater.find(this) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val release = result.getOrNull()
+                if (release != null) {
+                    offer(release)
+                } else if (!silent) {
+                    notice(result.exceptionOrNull()?.let { "No se pudo comprobar: ${it.message}" }
+                        ?: "Ya tienes la última versión")
+                }
+            }
+        }
+    }
+
+    private fun notice(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private fun offer(release: Updater.Release) {
+        AlertDialog.Builder(this)
+            .setTitle("Actualización ${release.version}")
+            .setMessage("Tienes la ${Updater.installed(this)}. ¿Descargar e instalar la nueva?")
+            .setPositiveButton("Actualizar") { _, _ -> update(release) }
+            .setNegativeButton("Ahora no", null)
+            .show()
+    }
+
+    private fun update(release: Updater.Release) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            notice("Permite que PhoneBridge instale apps y vuelve a pulsar Actualizar")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        notice("Descargando la actualización...")
+        thread {
+            runCatching { Updater.install(applicationContext, release) }.onFailure {
+                runOnUiThread { notice("No se pudo actualizar: ${it.message}") }
+            }
+        }
+    }
+
+    /** Respuesta del instalador del sistema. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action != Updater.ACTION) return
+        when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                confirm?.let { startActivity(it) }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {}
+            PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                notice("La versión nueva tiene otra firma: desinstala la app e instálala una vez a mano")
+            else -> notice("La instalación no se completó ($status)")
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -683,9 +787,14 @@ class MainActivity : Activity() {
             startForegroundService(Intent(this, BridgeService::class.java).setAction(BridgeService.RESUME))
         }
         handler.post(tick)
+        if (!checked) {
+            checked = true
+            checkUpdate(silent = true)
+        }
     }
 
     override fun onPause() {
+        pad?.reset()
         handler.removeCallbacks(tick)
         super.onPause()
     }

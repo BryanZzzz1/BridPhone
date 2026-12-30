@@ -30,6 +30,10 @@ struct Status {
     pin: String,
     webcam: String,
     uinput: bool,
+    gamepad: bool,
+    outputs: Vec<String>,
+    chosen: String,
+    capturing: String,
     windows: bool,
     modules: Vec<(String, bool, bool)>,
     sensors: String,
@@ -50,17 +54,19 @@ enum Page {
     Mic,
     Camera,
     Touchpad,
+    Gamepad,
     Sensors,
     Devices,
 }
 
 /// Página, nombre, descripción, módulo con permiso y color.
-const PAGES: [(Page, &str, &str, &str, Color32); 7] = [
+const PAGES: [(Page, &str, &str, &str, Color32); 8] = [
     (Page::Home, "Panel", "Resumen de tu teléfono", "", ACCENT),
     (Page::Audio, "Audio", "El sonido del PC en tus audífonos", "", Color32::from_rgb(129, 140, 248)),
     (Page::Mic, "Micrófono", "Usa el micrófono del teléfono", "mic", Color32::from_rgb(244, 114, 182)),
     (Page::Camera, "Cámara", "El teléfono como webcam", "camera", Color32::from_rgb(56, 189, 248)),
     (Page::Touchpad, "Touchpad", "Ratón y teclado desde el móvil", "input", Color32::from_rgb(251, 191, 36)),
+    (Page::Gamepad, "Mando", "Un joystick Bluetooth del teléfono", "input", Color32::from_rgb(167, 139, 250)),
     (Page::Sensors, "Sensores", "Movimiento y orientación", "sensors", Color32::from_rgb(52, 211, 153)),
     (Page::Devices, "Dispositivos", "Vinculación y ajustes", "", ACCENT),
 ];
@@ -131,6 +137,13 @@ fn icon(painter: &egui::Painter, page: Page, center: egui::Pos2, size: f32, colo
         Page::Touchpad => {
             boxed(6.0, 3.0, 18.0, 21.0, 6.0);
             line(&[(12.0, 7.0), (12.0, 10.5)]);
+        }
+        Page::Gamepad => {
+            boxed(2.0, 7.0, 22.0, 17.5, 5.0);
+            line(&[(7.5, 10.0), (7.5, 14.5)]);
+            line(&[(5.25, 12.25), (9.75, 12.25)]);
+            arc(15.5, 13.0, 0.8, 0.0, 360.0);
+            arc(18.0, 11.0, 0.8, 0.0, 360.0);
         }
         Page::Sensors => {
             arc(12.0, 12.0, 9.0, 0.0, 360.0);
@@ -242,6 +255,7 @@ impl eframe::App for Window {
                     Page::Mic => self.mic(ui),
                     Page::Camera => self.camera(ui),
                     Page::Touchpad => self.touchpad(ui),
+                    Page::Gamepad => self.gamepad(ui),
                     Page::Sensors => self.sensors(ui),
                     Page::Devices => self.devices(ui),
                 }
@@ -342,7 +356,7 @@ impl Window {
         let columns = if ui.available_width() > 560.0 { 3 } else { 2 };
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
         let width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
-        for row in PAGES[1..6].chunks(columns) {
+        for row in PAGES[1..7].chunks(columns) {
             ui.horizontal(|ui| {
                 for &(page, name, _, module, color) in row {
                     let (state, live) = self.summary(page, module);
@@ -383,10 +397,7 @@ impl Window {
 
     fn audio(&mut self, ui: &mut egui::Ui) {
         if self.status.windows {
-            glass(ui, "Salida de sonido", |ui| {
-                note(ui, "Se envía lo que suena en la salida predeterminada de Windows.");
-                note(ui, "Para no oírlo también en el PC, usa VB-CABLE como salida predeterminada.");
-            });
+            self.windows_output(ui);
         } else {
             let sink = sink();
             let routed = self.status.default_sink == sink;
@@ -402,6 +413,35 @@ impl Window {
         }
         glass(ui, "En el teléfono", |ui| {
             note(ui, "Conecta allí tus audífonos Bluetooth y elige la calidad en la página Audio de la app.");
+        });
+    }
+
+    fn windows_output(&mut self, ui: &mut egui::Ui) {
+        let (outputs, chosen) = (self.status.outputs.clone(), self.status.chosen.clone());
+        let capturing = self.status.capturing.clone();
+        glass(ui, "Salida que se envía al teléfono", |ui| {
+            let label = if chosen.is_empty() { "La predeterminada de Windows" } else { &chosen };
+            egui::ComboBox::from_id_salt("output").selected_text(label).width(360.0).show_ui(ui, |ui| {
+                let options = std::iter::once((String::new(), "La predeterminada de Windows".to_string()))
+                    .chain(outputs.iter().map(|o| (o.clone(), o.clone())));
+                for (value, name) in options {
+                    if ui.selectable_label(chosen == value, name).clicked() {
+                        request(&format!("output {value}"));
+                        self.updated = None;
+                    }
+                }
+            });
+            if !capturing.is_empty() {
+                note(ui, &format!("Enviando ahora: {capturing}"));
+            }
+            if ui.button("Abrir los ajustes de sonido de Windows").clicked() {
+                let _ = platform::command(std::path::Path::new("explorer")).arg("ms-settings:sound").spawn();
+            }
+        });
+        glass(ui, "Un altavoz propio para PhoneBridge", |ui| {
+            note(ui, "Para no depender de la salida de audífonos, instala un altavoz virtual (una sola vez),");
+            note(ui, "elígelo como salida en Windows y el sonido irá solo al teléfono.");
+            ui.hyperlink_to("Descargar VB-CABLE", "https://vb-audio.com/Cable/");
         });
     }
 
@@ -446,6 +486,25 @@ impl Window {
             note(ui, "Un dedo mueve el cursor y un toque hace clic.");
             note(ui, "Dos dedos: clic derecho o desplazamiento.");
             note(ui, "En Linux el texto se escribe según la distribución de teclado español.");
+        });
+    }
+
+    fn gamepad(&mut self, ui: &mut egui::Ui) {
+        self.permission(ui, "input", "Permitir teclado, ratón y mando desde el teléfono");
+        let (ready, windows) = (self.status.gamepad && self.status.uinput, self.status.windows);
+        glass(ui, "Mando virtual", |ui| {
+            if ready {
+                note(ui, "Listo. Los juegos lo verán como un mando Xbox 360.");
+            } else if windows {
+                warning(ui, "Falta el controlador ViGEmBus (una sola vez).");
+                ui.hyperlink_to("Descargar ViGEmBus", "https://github.com/nefarius/ViGEmBus/releases/latest");
+            } else {
+                warning(ui, "No hay acceso a /dev/uinput.");
+            }
+        });
+        glass(ui, "Cómo usarlo", |ui| {
+            note(ui, "1. Empareja el mando con el teléfono por Bluetooth.");
+            note(ui, "2. En la app abre Mando y déjala en pantalla mientras juegas.");
         });
     }
 
@@ -552,6 +611,10 @@ impl Window {
                     ["pin", p] => st.pin = p.into(),
                     ["webcam", w] => st.webcam = w.into(),
                     ["uinput", v] => st.uinput = v == "1",
+                    ["gamepad", v] => st.gamepad = v == "1",
+                    ["output", name] => st.outputs.push(name.into()),
+                    ["chosen", name] => st.chosen = name.into(),
+                    ["capturing", name] => st.capturing = name.into(),
                     ["os", v] => st.windows = v == "windows",
                     ["module", m, a, u] => st.modules.push((m.into(), a == "1", u == "1")),
                     ["sensors", v] => st.sensors = v.into(),

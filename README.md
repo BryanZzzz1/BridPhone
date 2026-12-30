@@ -9,7 +9,7 @@ el micrófono, la cámara, la pantalla táctil y los sensores del móvil.
 
 [![build](https://github.com/BryanZzzz1/BridPhone/actions/workflows/build.yml/badge.svg)](https://github.com/BryanZzzz1/BridPhone/actions/workflows/build.yml)
 ![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624?logo=linux&logoColor=black)
-![Windows](https://img.shields.io/badge/Windows-experimental-0078D4)
+![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D4)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-PC-000000?logo=rust)
 ![Kotlin](https://img.shields.io/badge/Kotlin-app-7F52FF?logo=kotlin&logoColor=white)
@@ -53,10 +53,11 @@ El PC puede estar conectado por **cable** y el teléfono por **Wi-Fi**: basta co
 | 📷 | Cámara como webcam (frontal o trasera) | ✅ | ❌ |
 | 🖱️ | Touchpad, teclado y puntero aéreo | ✅ | ✅ |
 | 🧭 | Sensores | ✅ | ✅ |
+| 🎮 | Mando Bluetooth del móvil como mando del PC | ✅ | ⚠️ con ViGEmBus |
 | 🔳 | Vinculación por QR o código | ✅ | ✅ |
 | 🔌 | Conexión por USB | ✅ | ✅ |
 
-> La versión de Windows es **experimental**: compila, pero todavía no se ha probado en un equipo real.
+> En Windows la webcam virtual todavía no está disponible.
 
 ## 📦 Instalación
 
@@ -94,13 +95,17 @@ sudo ./phonebridge-*/install.sh
 <details>
 <summary><b>Windows 10 / 11</b></summary>
 
-Descomprime `phonebridge-windows-x86_64.zip`, ejecuta `phonebridge.exe` y lee `LEEME.txt`.
+Ejecuta `PhoneBridge-<versión>-setup.exe`, o descomprime el `.zip` si prefieres la versión portable.
+
+**Altavoz propio:** instala [VB-CABLE](https://vb-audio.com/Cable/) y elige `CABLE Input` como salida en Windows.
+**Mandos:** instala [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/latest).
 </details>
 
 <details>
 <summary><b>Android 10+</b></summary>
 
-Instala `PhoneBridge.apk` y permite la instalación desde esa fuente.
+Instala `PhoneBridge.apk` y permite la instalación desde esa fuente. Desde la 0.6.0 la app avisa de las
+versiones nuevas y las instala ella misma.
 </details>
 
 ## 🚀 Primer uso

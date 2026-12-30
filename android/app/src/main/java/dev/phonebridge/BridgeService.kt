@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Process
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -349,6 +350,7 @@ class BridgeService : Service() {
     private fun listen(s: Session, socket: DatagramSocket) {
         val buffer = ByteArray(2048)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         while (s.running && !socket.isClosed) {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
@@ -365,7 +367,7 @@ class BridgeService : Service() {
     }
 
     /** Paquetes de 5 ms en reserva según la calidad elegida. */
-    private fun target() = intArrayOf(8, 16, 32)[prefs.getInt("latency", 1).coerceIn(0, 2)]
+    private fun target() = intArrayOf(4, 8, 16, 32)[prefs.getInt("latency2", 2).coerceIn(0, 3)]
 
     private fun play(s: Session) {
         val min = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
@@ -386,7 +388,12 @@ class BridgeService : Service() {
             .setBufferSizeInBytes(maxOf(min, CHUNK * 8))
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         try {
+            // Empieza con 10 ms en el dispositivo y solo crece si se queda sin datos.
+            var frames = 480
+            var underruns = 0
+            track.setBufferSizeInFrames(frames)
             track.play()
             var buffering = true
             var output = 0
@@ -409,6 +416,13 @@ class BridgeService : Service() {
                     buffering = false
                     level = target.toFloat()
                 }
+                if (track.underrunCount > underruns) {
+                    underruns = track.underrunCount
+                    if (frames < 1920) {
+                        frames += 240
+                        track.setBufferSizeInFrames(frames)
+                    }
+                }
                 val data = s.audio.poll(50, TimeUnit.MILLISECONDS)
                 if (data == null) {
                     buffering = true
@@ -417,11 +431,12 @@ class BridgeService : Service() {
                 while (s.audio.size > target * 3) s.audio.poll()
                 // Deriva de reloj: se quita o repite una sola muestra, casi inaudible.
                 level += (s.audio.size - level) * 0.02f
-                if (level > target + 3) {
+                val margin = maxOf(2, target / 4)
+                if (level > target + margin) {
                     track.write(data, 0, data.size - FRAME)
                 } else {
                     track.write(data, 0, data.size)
-                    if (level < target - 3) track.write(data, data.size - FRAME, FRAME)
+                    if (level < target - margin) track.write(data, data.size - FRAME, FRAME)
                 }
             }
         } finally {
@@ -456,7 +471,7 @@ class BridgeService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phonebridge:audio")
             .apply { acquire() }
         wifiLock = applicationContext.getSystemService(WifiManager::class.java)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "phonebridge:audio")
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "phonebridge:audio")
             .apply { acquire() }
     }
 

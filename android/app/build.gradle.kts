@@ -6,12 +6,24 @@ plugins {
 android {
     namespace = "dev.phonebridge"
     compileSdk = 35
+    // Con una clave propia y fija, cada versión se instala encima de la anterior.
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("PHONEBRIDGE_KEYSTORE")?.takeIf { it.isNotEmpty() }?.let {
+                storeFile = file(it)
+                storePassword = System.getenv("PHONEBRIDGE_KEYSTORE_PASSWORD")
+                keyAlias = "phonebridge"
+                keyPassword = System.getenv("PHONEBRIDGE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "dev.phonebridge"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

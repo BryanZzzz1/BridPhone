@@ -84,7 +84,7 @@ pub fn capture<const N: usize>(name: &str, mut send: impl FnMut(&[u8; N])) {
         media::ensure_sink(name, "PhoneBridge");
         let capture = Command::new("parec")
             .arg(format!("--device={name}.monitor"))
-            .args(["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=10", "--raw"])
+            .args(["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=5", "--process-time-msec=5", "--raw"])
             .stdout(Stdio::piped())
             .spawn();
         if let Ok(mut child) = capture {
@@ -98,6 +98,28 @@ pub fn capture<const N: usize>(name: &str, mut send: impl FnMut(&[u8; N])) {
         }
         thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// En Linux la salida propia ya existe (PhoneBridge), así que no hay nada que elegir.
+pub fn outputs() -> Vec<String> {
+    Vec::new()
+}
+
+pub fn chosen_output() -> String {
+    String::new()
+}
+
+pub fn choose_output(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn capturing() -> String {
+    String::new()
+}
+
+/// Va por uinput, igual que el teclado y el ratón.
+pub fn gamepad_available() -> bool {
+    true
 }
 
 pub fn quit(sink: &str) -> ! {

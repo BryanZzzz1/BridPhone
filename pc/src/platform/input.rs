@@ -1,12 +1,19 @@
 //! Ratón y teclado virtuales (uinput). El texto se traduce según la distribución "es".
 
 use evdev::uinput::VirtualDevice;
-use evdev::{AttributeSet, EventType, InputEvent, KeyCode as K, RelativeAxisCode as R};
+use evdev::{
+    AbsInfo, AbsoluteAxisCode as A, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode as K,
+    RelativeAxisCode as R, UinputAbsSetup,
+};
 use std::io;
+
+use super::super::daemon::Pad;
 
 pub struct Input {
     device: VirtualDevice,
     held: Vec<K>,
+    /// Mando virtual; se crea al recibir el primer estado.
+    pad: Option<VirtualDevice>,
 }
 
 const LETTERS: [K; 26] = [
@@ -97,6 +104,46 @@ fn keys_for(c: char) -> Vec<Vec<K>> {
     vec![combo]
 }
 
+/// Botones con la misma asignación que el controlador xpad de un mando Xbox 360.
+const PAD_BUTTONS: [(u16, K); 11] = [
+    (0x1000, K::BTN_SOUTH),
+    (0x2000, K::BTN_EAST),
+    (0x4000, K::BTN_NORTH),
+    (0x8000, K::BTN_WEST),
+    (0x0100, K::BTN_TL),
+    (0x0200, K::BTN_TR),
+    (0x0020, K::BTN_SELECT),
+    (0x0010, K::BTN_START),
+    (0x0400, K::BTN_MODE),
+    (0x0040, K::BTN_THUMBL),
+    (0x0080, K::BTN_THUMBR),
+];
+
+fn new_pad() -> io::Result<VirtualDevice> {
+    let mut keys = AttributeSet::<K>::new();
+    for (_, key) in PAD_BUTTONS {
+        keys.insert(key);
+    }
+    let mut builder = VirtualDevice::builder()?
+        .name("PhoneBridge Gamepad")
+        // Identificador de un mando Xbox 360: los juegos lo reconocen sin configurar.
+        .input_id(InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 0x0110))
+        .with_keys(&keys)?;
+    for (axis, min, max) in [
+        (A::ABS_X, -32768, 32767),
+        (A::ABS_Y, -32768, 32767),
+        (A::ABS_RX, -32768, 32767),
+        (A::ABS_RY, -32768, 32767),
+        (A::ABS_Z, 0, 255),
+        (A::ABS_RZ, 0, 255),
+        (A::ABS_HAT0X, -1, 1),
+        (A::ABS_HAT0Y, -1, 1),
+    ] {
+        builder = builder.with_absolute_axis(&UinputAbsSetup::new(axis, AbsInfo::new(0, min, max, 0, 0, 0)))?;
+    }
+    builder.build()
+}
+
 impl Input {
     pub fn new() -> io::Result<Self> {
         let mut keys = AttributeSet::<K>::new();
@@ -115,7 +162,7 @@ impl Input {
             .with_keys(&keys)?
             .with_relative_axes(&axes)?
             .build()?;
-        Ok(Self { device, held: Vec::new() })
+        Ok(Self { device, held: Vec::new(), pad: None })
     }
 
     fn key(&mut self, key: K, down: bool) {
@@ -163,6 +210,11 @@ impl Input {
                     self.tap(&[k]);
                 }
             }
+            "G" => {
+                if let Some(state) = Pad::parse(rest) {
+                    self.gamepad(&state);
+                }
+            }
             "T" => {
                 for combo in rest.chars().take(200).flat_map(keys_for) {
                     self.tap(&combo);
@@ -172,10 +224,39 @@ impl Input {
         }
     }
 
+    fn gamepad(&mut self, state: &Pad) {
+        if self.pad.is_none() {
+            self.pad = new_pad().map_err(|e| eprintln!("Sin mando virtual: {e}")).ok();
+        }
+        let Some(pad) = self.pad.as_mut() else { return };
+        let bit = |mask: u16| (state.buttons & mask != 0) as i32;
+        let mut events: Vec<_> = PAD_BUTTONS
+            .iter()
+            .map(|&(mask, key)| InputEvent::new(EventType::KEY.0, key.0, bit(mask)))
+            .collect();
+        let [lx, ly, rx, ry] = state.sticks.map(i32::from);
+        // En Linux el eje vertical crece hacia abajo.
+        for (axis, value) in [
+            (A::ABS_X, lx),
+            (A::ABS_Y, (-ly).min(32767)),
+            (A::ABS_RX, rx),
+            (A::ABS_RY, (-ry).min(32767)),
+            (A::ABS_Z, state.triggers[0] as i32),
+            (A::ABS_RZ, state.triggers[1] as i32),
+            (A::ABS_HAT0X, bit(0x8) - bit(0x4)),
+            (A::ABS_HAT0Y, bit(0x2) - bit(0x1)),
+        ] {
+            events.push(InputEvent::new(EventType::ABSOLUTE.0, axis.0, value));
+        }
+        let _ = pad.emit(&events);
+    }
+
     /// Suelta los botones que quedaran pulsados al perderse la conexión.
     pub fn release(&mut self) {
         for key in std::mem::take(&mut self.held) {
             self.key(key, false);
         }
+        // Al destruirlo, el sistema da por desconectado el mando.
+        self.pad = None;
     }
 }

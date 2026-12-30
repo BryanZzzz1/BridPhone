@@ -29,6 +29,42 @@ const SENSOR: u8 = 6;
 const MODULES: [&str; 4] = ["mic", "camera", "input", "sensors"];
 const IDLE: Duration = Duration::from_secs(8);
 
+/// Estado de un mando, con los botones y ejes de XInput.
+pub struct Pad {
+    pub buttons: u16,
+    /// lx ly rx ry; arriba es positivo.
+    pub sticks: [i16; 4],
+    pub triggers: [u8; 2],
+}
+
+impl Pad {
+    /// "botones lx ly rx ry lt rt". El teléfono no es de fiar: se exige el formato exacto.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        let buttons = parts.next()?.parse().ok()?;
+        let mut sticks = [0i16; 4];
+        for s in &mut sticks {
+            *s = parts.next()?.parse().ok()?;
+        }
+        let triggers = [parts.next()?.parse().ok()?, parts.next()?.parse().ok()?];
+        parts.next().is_none().then_some(Self { buttons, sticks, triggers })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pad;
+
+    #[test]
+    fn pad_state() {
+        let p = Pad::parse("4097 -32768 32767 0 5 255 0").expect("estado válido");
+        assert_eq!((p.buttons, p.sticks, p.triggers), (4097, [-32768, 32767, 0, 5], [255, 0]));
+        for bad in ["", "1 2 3", "1 40000 0 0 0 0 0", "1 0 0 0 0 256 0", "1 0 0 0 0 0 0 9"] {
+            assert!(Pad::parse(bad).is_none(), "{bad}");
+        }
+    }
+}
+
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
     SystemRandom::new().fill(&mut b).map_err(|_| io::Error::other("sin generador aleatorio"))?;
@@ -382,6 +418,12 @@ fn status(server: &Server) -> String {
     out += &format!("pin\t{}\nuinput\t{}\n", s.pin, uinput as u8);
     out += &format!("os\t{}\n", std::env::consts::OS);
     out += &format!("webcam\t{}\n", platform::camera_device().unwrap_or_default());
+    out += &format!("gamepad\t{}\n", platform::gamepad_available() as u8);
+    for name in platform::outputs() {
+        out += &format!("output\t{name}\n");
+    }
+    out += &format!("chosen\t{}\n", platform::chosen_output());
+    out += &format!("capturing\t{}\n", platform::capturing());
     if let Some(c) = &s.session {
         out += &format!("active\t{}\t{}\n", c.device, if c.usb { "USB" } else { "Wi-Fi / LAN" });
     }
@@ -443,6 +485,11 @@ fn command(server: &Server, line: &str) -> String {
                     let text: String = s.allowed.iter().map(|(m, v)| format!("{m} {}\n", *v as u8)).collect();
                     let _ = write_private("allowed", &text);
                 }
+            }
+        }
+        ("output", name) => {
+            if let Err(e) = platform::choose_output(name) {
+                eprintln!("No se pudo guardar la salida: {e}");
             }
         }
         ("quit", _) => platform::quit(&sink()),

@@ -1,7 +1,7 @@
 //! Windows: WASAPI (captura de la salida), SendInput y control local por TCP con clave.
 //! La webcam virtual no está disponible; el micrófono usa VB-CABLE si está instalado.
 
-use crate::daemon::port;
+use crate::daemon::{port, Pad};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::fs;
@@ -133,10 +133,47 @@ impl Resampler {
     }
 }
 
-fn open_loopback(buffer: Arc<Mutex<VecDeque<u8>>>) -> Option<(cpal::Stream, String)> {
+/// Salida que se está capturando; el micrófono no puede escribir en ella (habría eco).
+static CAPTURING: Mutex<String> = Mutex::new(String::new());
+
+fn choice_file() -> PathBuf {
+    config_dir().join("phonebridge").join("audio_device")
+}
+
+/// Salidas de sonido disponibles en Windows.
+pub fn outputs() -> Vec<String> {
+    let Ok(devices) = cpal::default_host().output_devices() else { return Vec::new() };
+    devices.filter_map(|d| d.name().ok()).collect()
+}
+
+/// Salida elegida por el usuario; vacío = la predeterminada de Windows.
+pub fn chosen_output() -> String {
+    fs::read_to_string(choice_file()).unwrap_or_default().trim().to_string()
+}
+
+pub fn choose_output(name: &str) -> io::Result<()> {
+    fs::create_dir_all(choice_file().parent().expect("ruta con carpeta"))?;
+    fs::write(choice_file(), name)
+}
+
+pub fn capturing() -> String {
+    CAPTURING.lock().unwrap().clone()
+}
+
+/// La salida elegida si sigue conectada; si no, la predeterminada.
+fn wanted_device() -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let chosen = chosen_output();
+    if !chosen.is_empty() {
+        if let Some(d) = host.output_devices().ok()?.find(|d| d.name().is_ok_and(|n| n == chosen)) {
+            return Some(d);
+        }
+    }
+    host.default_output_device()
+}
+
+fn open_loopback(device: cpal::Device, blocks: SyncSender<Vec<u8>>) -> Option<cpal::Stream> {
     // En WASAPI, abrir una entrada sobre un dispositivo de salida captura lo que suena.
-    let device = cpal::default_host().default_output_device()?;
-    let name = device.name().ok()?;
     let supported = device.default_output_config().ok()?;
     let channels = supported.channels() as usize;
     let format = supported.sample_format();
@@ -144,11 +181,10 @@ fn open_loopback(buffer: Arc<Mutex<VecDeque<u8>>>) -> Option<(cpal::Stream, Stri
     let mut resampler =
         Resampler { step: config.sample_rate.0 as f64 / 48000.0, position: 0.0, previous: [0.0; 2] };
     let mut push = move |data: &[f32]| {
-        let mut queue = buffer.lock().unwrap();
-        resampler.push(data, channels, &mut queue);
-        // Como mucho 100 ms en espera.
-        let excess = queue.len().saturating_sub(19200);
-        queue.drain(..excess - excess % 4);
+        let mut out = VecDeque::new();
+        resampler.push(data, channels, &mut out);
+        // Cola llena: es mejor descartar que acumular retraso.
+        let _ = blocks.try_send(out.into());
     };
     let error = |e| eprintln!("Audio: {e}");
     let stream = match format {
@@ -165,38 +201,44 @@ fn open_loopback(buffer: Arc<Mutex<VecDeque<u8>>>) -> Option<(cpal::Stream, Stri
     }
     .ok()?;
     stream.play().ok()?;
-    Some((stream, name))
+    Some(stream)
 }
 
-/// Entrega un bloque cada 5 ms. WASAPI no produce datos en silencio, así que se rellena con ceros.
+/// Entrega cada bloque de 5 ms en cuanto WASAPI lo produce. En silencio no produce nada,
+/// así que entonces se envían ceros al mismo ritmo.
 pub fn capture<const N: usize>(_name: &str, mut send: impl FnMut(&[u8; N])) {
-    let buffer = Arc::new(Mutex::new(VecDeque::new()));
-    let mut current: Option<(cpal::Stream, String)> = None;
-    let mut checked = Instant::now() - Duration::from_secs(5);
-    let mut next = Instant::now();
+    let (tx, rx) = sync_channel::<Vec<u8>>(4);
+    let mut stream: Option<cpal::Stream> = None;
+    let mut pending = VecDeque::new();
+    let mut checked: Option<Instant> = None;
+    let mut heard = Instant::now();
     loop {
-        if checked.elapsed() > Duration::from_secs(2) {
-            checked = Instant::now();
-            // Sigue a la salida predeterminada si el usuario la cambia.
-            let wanted = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
-            if current.as_ref().map(|c| &c.1) != wanted.as_ref() {
-                current = open_loopback(buffer.clone());
+        if checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            checked = Some(Instant::now());
+            // Sigue los cambios de salida hechos en Windows o en la ventana.
+            let device = wanted_device();
+            let name = device.as_ref().and_then(|d| d.name().ok()).unwrap_or_default();
+            if stream.is_none() || *CAPTURING.lock().unwrap() != name {
+                stream = device.and_then(|d| open_loopback(d, tx.clone()));
+                *CAPTURING.lock().unwrap() = name;
             }
         }
-        let mut pcm = [0u8; N];
-        {
-            let mut queue = buffer.lock().unwrap();
-            if queue.len() >= N {
-                for (slot, byte) in pcm.iter_mut().zip(queue.drain(..N)) {
-                    *slot = byte;
-                }
+        // Tras 30 ms sin datos se considera silencio.
+        let silent = heard.elapsed() > Duration::from_millis(30);
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(block) => {
+                heard = Instant::now();
+                pending.extend(block);
             }
+            Err(_) if silent => pending.extend([0u8; N]),
+            Err(_) => {}
         }
-        send(&pcm);
-        next += Duration::from_millis(5);
-        match next.checked_duration_since(Instant::now()) {
-            Some(wait) => thread::sleep(wait),
-            None => next = Instant::now(),
+        while pending.len() >= N {
+            let mut pcm = [0u8; N];
+            for (slot, byte) in pcm.iter_mut().zip(pending.drain(..N)) {
+                *slot = byte;
+            }
+            send(&pcm);
         }
     }
 }
@@ -215,7 +257,7 @@ pub fn microphone() -> SyncSender<Vec<u8>> {
                     }
                     let mut q = queue.lock().unwrap();
                     q.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
-                    let excess = q.len().saturating_sub(9600);
+                    let excess = q.len().saturating_sub(2880); // como mucho 60 ms
                     q.drain(..excess);
                 }
                 Err(RecvTimeoutError::Timeout) => stream = None,
@@ -230,7 +272,10 @@ fn open_cable(queue: Arc<Mutex<VecDeque<i16>>>) -> Option<cpal::Stream> {
     let device = cpal::default_host()
         .output_devices()
         .ok()?
-        .find(|d| d.name().is_ok_and(|n| n.contains("CABLE Input")))?;
+        .find(|d| {
+            // "CABLE Input", "CABLE-A Input"... salvo el que se esté capturando.
+            d.name().is_ok_and(|n| n.starts_with("CABLE") && n.contains("Input") && n != capturing())
+        })?;
     let supported = device.default_output_config().ok()?;
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return None;
@@ -276,8 +321,22 @@ pub fn camera_script() -> Option<PathBuf> {
 
 // ---- teclado y ratón ----
 
+/// El mando virtual lo crea el controlador ViGEmBus, que se instala aparte.
+pub fn gamepad_available() -> bool {
+    vigem_client::Client::connect().is_ok()
+}
+
+fn new_pad() -> Result<vigem_client::Xbox360Wired<vigem_client::Client>, vigem_client::Error> {
+    let client = vigem_client::Client::connect()?;
+    let mut pad = vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
+    pad.plugin()?;
+    pad.wait_ready()?;
+    Ok(pad)
+}
+
 pub struct Input {
     held: Vec<char>,
+    pad: Option<vigem_client::Xbox360Wired<vigem_client::Client>>,
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
@@ -316,7 +375,7 @@ fn button(name: char, down: bool) {
 
 impl Input {
     pub fn new() -> io::Result<Self> {
-        Ok(Self { held: Vec::new() })
+        Ok(Self { held: Vec::new(), pad: None })
     }
 
     /// "M dx dy" | "B l|r|m 0|1" | "S pasos" | "K nombre" | "T texto"
@@ -358,6 +417,11 @@ impl Input {
                 };
                 keyboard(key, 0, 0);
             }
+            "G" => {
+                if let Some(state) = Pad::parse(rest) {
+                    self.gamepad(&state);
+                }
+            }
             // Unicode directo: no depende de la distribución del teclado.
             "T" => {
                 for unit in rest.chars().take(200).collect::<String>().encode_utf16() {
@@ -368,7 +432,29 @@ impl Input {
         }
     }
 
+    fn gamepad(&mut self, state: &Pad) {
+        if self.pad.is_none() {
+            self.pad = new_pad().map_err(|e| eprintln!("Sin mando virtual (¿ViGEmBus?): {e}")).ok();
+        }
+        let Some(pad) = self.pad.as_mut() else { return };
+        let [thumb_lx, thumb_ly, thumb_rx, thumb_ry] = state.sticks;
+        let report = vigem_client::XGamepad {
+            buttons: vigem_client::XButtons { raw: state.buttons },
+            left_trigger: state.triggers[0],
+            right_trigger: state.triggers[1],
+            thumb_lx,
+            thumb_ly,
+            thumb_rx,
+            thumb_ry,
+        };
+        if pad.update(&report).is_err() {
+            self.pad = None;
+        }
+    }
+
     pub fn release(&mut self) {
+        // Al soltarlo, el controlador desconecta el mando virtual.
+        self.pad = None;
         for name in std::mem::take(&mut self.held) {
             button(name, false);
         }

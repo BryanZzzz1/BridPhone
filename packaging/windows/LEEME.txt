@@ -1,11 +1,24 @@
-PhoneBridge para Windows (experimental, sin probar en un Windows real)
+PhoneBridge para Windows
 
-1. Ejecuta phonebridge.exe. Si Windows SmartScreen avisa, es porque el programa no está firmado.
-2. Cuando el Firewall de Windows pregunte, permite el acceso en redes PRIVADAS.
-3. Instala PhoneBridge.apk en el teléfono y escanea el QR de la página Dispositivos.
+INSTALAR
+Usa PhoneBridge-<versión>-setup.exe (instalador) o el .zip (portable).
+Windows SmartScreen puede avisar porque el programa no está firmado.
+Instala PhoneBridge.apk en el teléfono y escanea el QR de la página Dispositivos.
 
-Audio: se envía lo que suena en la salida predeterminada.
-Micrófono: requiere VB-CABLE (https://vb-audio.com/Cable/); en tus programas elige "CABLE Output".
-Cámara: no hay webcam virtual en Windows todavía.
+ALTAVOZ PROPIO (sin usar la salida de audífonos)
+1. Instala VB-CABLE (https://vb-audio.com/Cable/) y reinicia.
+2. En Configuración > Sistema > Sonido elige "CABLE Input" como salida.
+3. Listo: el sonido va solo al teléfono. En la página Audio puedes elegir otra salida.
+
+MICRÓFONO
+Requiere un cable virtual que NO sea el que usas como altavoz (por ejemplo, VB-CABLE
+si el altavoz es otro, o un segundo cable de VB-Audio). En tus programas elige "CABLE Output".
+
+MANDOS
+Instala ViGEmBus (https://github.com/nefarius/ViGEmBus/releases/latest).
+Empareja el mando con el teléfono por Bluetooth, permite "teclado, ratón y mando" en el PC
+y deja abierta la página Mando de la app.
+
+CÁMARA: no hay webcam virtual en Windows todavía.
 USB: coloca adb.exe (y sus DLL) junto a phonebridge.exe, o ten adb en el PATH.
 El servicio sigue en segundo plano al cerrar la ventana; se detiene desde Dispositivos.
