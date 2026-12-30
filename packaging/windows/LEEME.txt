@@ -19,6 +19,12 @@ Instala ViGEmBus (https://github.com/nefarius/ViGEmBus/releases/latest).
 Empareja el mando con el teléfono por Bluetooth, permite "teclado, ratón y mando" en el PC
 y deja abierta la página Mando de la app.
 
-CÁMARA: no hay webcam virtual en Windows todavía.
+CÁMARA
+El instalador registra una webcam llamada "PhoneBridge" (Zoom, Discord, OBS, navegadores).
+No aparece en la app Cámara de Windows. La versión portable (.zip) no la incluye.
+
+ARCHIVOS Y AVISOS
+En la ventana: Archivos (enviar y recibir; se guardan en Descargas\PhoneBridge) y Avisos
+(notificaciones del teléfono y botón para hacerlo vibrar).
 USB: coloca adb.exe (y sus DLL) junto a phonebridge.exe, o ten adb en el PATH.
 El servicio sigue en segundo plano al cerrar la ventana; se detiene desde Dispositivos.

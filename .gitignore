@@ -8,3 +8,5 @@ local.properties
 *.keystore
 *.jks
 *.pem
+packaging/windows/softcam.dll
+packaging/windows/softcam-LICENSE.txt

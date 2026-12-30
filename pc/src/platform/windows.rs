@@ -1,7 +1,10 @@
 //! Windows: WASAPI (captura de la salida), SendInput y control local por TCP con clave.
-//! La webcam virtual no está disponible; el micrófono usa VB-CABLE si está instalado.
+//! La webcam usa el componente softcam.dll; el micrófono, VB-CABLE si está instalado.
 
 use crate::daemon::{port, Pad};
+
+#[path = "vcam.rs"]
+mod vcam;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::fs;
@@ -82,7 +85,7 @@ pub fn serve(_sink: &str, handle: impl Fn(&str) -> String) -> io::Result<()> {
     for stream in ipc.incoming().flatten() {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         let mut line = String::new();
-        if BufReader::new((&stream).take(512)).read_line(&mut line).is_ok() {
+        if BufReader::new((&stream).take(4096)).read_line(&mut line).is_ok() {
             if let Some((given, order)) = line.trim().split_once(' ') {
                 if given == key {
                     let _ = (&stream).write_all(handle(order).as_bytes());
@@ -96,6 +99,38 @@ pub fn serve(_sink: &str, handle: impl Fn(&str) -> String) -> io::Result<()> {
 pub fn quit(_sink: &str) -> ! {
     let _ = fs::remove_file(key_file());
     std::process::exit(0)
+}
+
+pub fn host_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
+}
+
+/// Carpeta donde se guardan los archivos que llegan del teléfono.
+pub fn downloads() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("PhoneBridge")
+}
+
+/// Aviso de Windows. El texto va en variables de entorno para que nunca se interprete como código.
+pub fn notify(title: &str, body: &str) {
+    const SCRIPT: &str = "$m=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];\
+$x=$m::GetTemplateContent(1);$t=$x.GetElementsByTagName('text');\
+$t.Item(0).AppendChild($x.CreateTextNode($env:PB_TITLE))>$null;\
+$t.Item(1).AppendChild($x.CreateTextNode($env:PB_BODY))>$null;\
+$n=[Windows.UI.Notifications.ToastNotification,Windows.UI.Notifications,ContentType=WindowsRuntime]::new($x);\
+$m::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n)";
+    let _ = command(Path::new("powershell"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("PB_TITLE", title)
+        .env("PB_BODY", body)
+        .status();
+}
+
+pub fn pick_file() -> Option<String> {
+    const SCRIPT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;\
+$d=New-Object System.Windows.Forms.OpenFileDialog;if($d.ShowDialog() -eq 'OK'){$d.FileName}";
+    let out = command(Path::new("powershell")).args(["-NoProfile", "-STA", "-Command", SCRIPT]).output().ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
 }
 
 pub fn find_adb() -> PathBuf {
@@ -306,14 +341,7 @@ fn open_cable(queue: Arc<Mutex<VecDeque<i16>>>) -> Option<cpal::Stream> {
     Some(stream)
 }
 
-/// Sin webcam virtual en Windows: las imágenes se descartan.
-pub fn camera() -> SyncSender<Vec<u8>> {
-    sync_channel(1).0
-}
-
-pub fn camera_device() -> Option<String> {
-    None
-}
+pub use vcam::{camera, camera_device};
 
 pub fn camera_script() -> Option<PathBuf> {
     None

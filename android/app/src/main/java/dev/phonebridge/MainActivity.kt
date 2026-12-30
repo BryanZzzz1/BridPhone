@@ -43,6 +43,7 @@ import android.widget.Toast
 import kotlin.concurrent.thread
 
 private const val SCAN = 7
+private const val PICK_FILE = 8
 
 private enum class Page(val title: String, val hint: String, val icon: Int, val color: Int) {
     HOME("PhoneBridge", "Tu teléfono, extensión del PC", R.drawable.ic_link, ACCENT),
@@ -52,6 +53,8 @@ private enum class Page(val title: String, val hint: String, val icon: Int, val 
     CAMERA("Cámara", "Webcam para el PC", R.drawable.ic_camera, Color.rgb(56, 189, 248)),
     TOUCHPAD("Touchpad", "Ratón y teclado", R.drawable.ic_touch, Color.rgb(251, 191, 36)),
     GAMEPAD("Mando", "Joystick del PC", R.drawable.ic_gamepad, Color.rgb(167, 139, 250)),
+    FILES("Archivos", "Enviar y recibir", R.drawable.ic_files, Color.rgb(251, 146, 60)),
+    NOTICES("Avisos", "Notificaciones en el PC", R.drawable.ic_notify, Color.rgb(248, 113, 113)),
     SENSORS("Sensores", "Movimiento", R.drawable.ic_sensors, Color.rgb(52, 211, 153)),
 }
 
@@ -251,6 +254,8 @@ class MainActivity : Activity() {
             Page.TOUCHPAD -> touchpad()
             Page.SENSORS -> sensors()
             Page.GAMEPAD -> gamepad()
+            Page.FILES -> files()
+            Page.NOTICES -> notices()
         }
         val pageTick = onTick
         onTick = {
@@ -320,6 +325,8 @@ class MainActivity : Activity() {
                     Page.AUDIO -> if (live) "Recibiendo" else "Parado"
                     Page.TOUCHPAD -> "Ratón y teclado"
                     Page.GAMEPAD -> "Mando Bluetooth"
+                    Page.FILES -> "Con tu PC"
+                    Page.NOTICES -> if (noticesOn()) "Activado" else "Apagado"
                     else -> if (live) "Activo" else "Apagado"
                 }
                 view.setTextColor(if (live) target.color else MUTED)
@@ -387,6 +394,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(this, ScanActivity::class.java), SCAN)
             },
             text("O escribe la IP y el código:").apply { setPadding(0, dp(14), 0, 0) },
+            button("Buscar PC en la red") { searchPc() },
             host, code,
             button("Conectar") {
                 val ip = host.text.toString().trim()
@@ -422,6 +430,10 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK_FILE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            service?.upload(uri) ?: notice("Conéctate al PC para enviar archivos")
+        }
         if (requestCode != SCAN) return
         val parts = data?.getStringExtra(ScanActivity.RESULT)?.split('|') ?: return
         val valid = parts.size == 4 && parts[0] == "PB" &&
@@ -493,6 +505,10 @@ class MainActivity : Activity() {
         card(
             "CALIDAD", options("latency2", 2, listOf("Mínima", "Rápido", "Normal", "Estable")),
             text("Mínima y Rápido: menos retraso. Estable: menos cortes. Los audífonos Bluetooth añaden su propio retraso.")
+        )
+        card(
+            "COMPRESIÓN", options("codec", 0, listOf("Sin comprimir", "Opus")) { service?.applyCodec() },
+            text("Opus usa unas diez veces menos red: útil si la Wi-Fi es débil.")
         )
         card(
             "SALIDA", options("output", 0, listOf("Automática", "Altavoces")),
@@ -703,6 +719,40 @@ class MainActivity : Activity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent) =
         pad?.motion(event) == true || super.dispatchGenericMotionEvent(event)
 
+    // ---- archivos y avisos ----
+
+    private fun files() {
+        val state = text("", 15f, TEXT)
+        card(
+            "ARCHIVOS", state,
+            button("Enviar un archivo al PC", primary = true) {
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                @Suppress("DEPRECATION")
+                startActivityForResult(pick, PICK_FILE)
+            },
+            text("Lo que envíes desde el PC se guarda en Descargas/PhoneBridge.")
+        )
+        onTick = { state.text = BridgeService.transfer.ifEmpty { "Listo" } }
+    }
+
+    private fun noticesOn(): Boolean {
+        val access = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+        return prefs.getInt("notify", 0) == 1 && access.contains("$packageName/")
+    }
+
+    private fun notices() {
+        val state = text("", 15f, TEXT)
+        card(
+            "NOTIFICACIONES", state,
+            options("notify", 0, listOf("No enviar", "Enviar al PC")),
+            button("Dar acceso a las notificaciones") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            text("Se envían el nombre de la app, el título y el texto, cifrados y solo a tu PC.")
+        )
+        onTick = { state.text = if (noticesOn()) "Activadas" else "Apagadas" }
+    }
+
     // ---- sensores ----
 
     private fun sensors() {
@@ -713,6 +763,30 @@ class MainActivity : Activity() {
         onTick = {
             (start.tag as Runnable).run()
             values.text = if (BridgeService.wantSensors) service?.sensorText ?: "" else "Envío apagado"
+        }
+    }
+
+    // ---- búsqueda del PC ----
+
+    private fun searchPc() {
+        notice("Buscando en la red...")
+        thread {
+            val found = Discovery.search()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (found.isEmpty()) {
+                    notice("No se encontró ningún PC. Revisa la red y el firewall")
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Equipos encontrados")
+                    .setItems(found.map { "${it.name}  ·  ${it.host}" }.toTypedArray()) { _, i ->
+                        prefs.edit().putString("host", found[i].host).apply()
+                        show(Page.CONNECTION)
+                        notice("Ahora escribe el código que muestra el PC y conecta")
+                    }
+                    .show()
+            }
         }
     }
 

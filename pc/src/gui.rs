@@ -37,6 +37,7 @@ struct Status {
     windows: bool,
     modules: Vec<(String, bool, bool)>,
     sensors: String,
+    transfer: String,
     default_sink: String,
     ip: String,
     networks: Vec<(&'static str, String)>,
@@ -56,11 +57,13 @@ enum Page {
     Touchpad,
     Gamepad,
     Sensors,
+    Files,
+    Notices,
     Devices,
 }
 
 /// Página, nombre, descripción, módulo con permiso y color.
-const PAGES: [(Page, &str, &str, &str, Color32); 8] = [
+const PAGES: [(Page, &str, &str, &str, Color32); 10] = [
     (Page::Home, "Panel", "Resumen de tu teléfono", "", ACCENT),
     (Page::Audio, "Audio", "El sonido del PC en tus audífonos", "", Color32::from_rgb(129, 140, 248)),
     (Page::Mic, "Micrófono", "Usa el micrófono del teléfono", "mic", Color32::from_rgb(244, 114, 182)),
@@ -68,6 +71,8 @@ const PAGES: [(Page, &str, &str, &str, Color32); 8] = [
     (Page::Touchpad, "Touchpad", "Ratón y teclado desde el móvil", "input", Color32::from_rgb(251, 191, 36)),
     (Page::Gamepad, "Mando", "Un joystick Bluetooth del teléfono", "input", Color32::from_rgb(167, 139, 250)),
     (Page::Sensors, "Sensores", "Movimiento y orientación", "sensors", Color32::from_rgb(52, 211, 153)),
+    (Page::Files, "Archivos", "Enviar y recibir con el teléfono", "files", Color32::from_rgb(251, 146, 60)),
+    (Page::Notices, "Avisos", "Notificaciones y vibración", "notify", Color32::from_rgb(248, 113, 113)),
     (Page::Devices, "Dispositivos", "Vinculación y ajustes", "", ACCENT),
 ];
 
@@ -77,6 +82,8 @@ struct Window {
     page: Page,
     previous_sink: Option<String>,
     error: String,
+    /// Ruta escrita para enviar un archivo.
+    path: String,
 }
 
 fn white(alpha: u8) -> Color32 {
@@ -148,6 +155,15 @@ fn icon(painter: &egui::Painter, page: Page, center: egui::Pos2, size: f32, colo
         Page::Sensors => {
             arc(12.0, 12.0, 9.0, 0.0, 360.0);
             line(&[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
+        }
+        Page::Files => {
+            line(&[(6.0, 3.0), (14.0, 3.0), (19.0, 8.0), (19.0, 21.0), (6.0, 21.0), (6.0, 3.0)]);
+            line(&[(14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
+        }
+        Page::Notices => {
+            arc(12.0, 11.0, 6.0, 180.0, 360.0);
+            line(&[(6.0, 11.0), (6.0, 15.0), (4.0, 18.0), (20.0, 18.0), (18.0, 15.0), (18.0, 11.0)]);
+            arc(12.0, 19.0, 2.2, 0.0, 180.0);
         }
         Page::Devices => {
             boxed(7.0, 2.5, 17.0, 21.5, 2.5);
@@ -257,6 +273,8 @@ impl eframe::App for Window {
                     Page::Touchpad => self.touchpad(ui),
                     Page::Gamepad => self.gamepad(ui),
                     Page::Sensors => self.sensors(ui),
+                    Page::Files => self.files(ui),
+                    Page::Notices => self.notices(ui),
                     Page::Devices => self.devices(ui),
                 }
                 if !self.error.is_empty() {
@@ -284,8 +302,8 @@ impl Window {
 
         for (i, &(page, name, _, _, color)) in PAGES.iter().enumerate() {
             let row = egui::Rect::from_min_size(
-                rect.min + egui::vec2(12.0, 88.0 + i as f32 * 44.0),
-                egui::vec2(rect.width() - 24.0, 38.0),
+                rect.min + egui::vec2(12.0, 80.0 + i as f32 * 40.0),
+                egui::vec2(rect.width() - 24.0, 36.0),
             );
             let response = ui
                 .interact(row, egui::Id::new(("nav", i)), egui::Sense::click())
@@ -356,7 +374,7 @@ impl Window {
         let columns = if ui.available_width() > 560.0 { 3 } else { 2 };
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
         let width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
-        for row in PAGES[1..7].chunks(columns) {
+        for row in PAGES[1..9].chunks(columns) {
             ui.horizontal(|ui| {
                 for &(page, name, _, module, color) in row {
                     let (state, live) = self.summary(page, module);
@@ -459,8 +477,10 @@ impl Window {
         let device = self.status.webcam.clone();
         let windows = self.status.windows;
         glass(ui, "Webcam virtual", |ui| {
-            if windows {
-                warning(ui, "La webcam virtual todavía no está disponible en Windows.");
+            if windows && device.is_empty() {
+                warning(ui, "Se instala con el instalador de PhoneBridge; la versión portable no la incluye.");
+            } else if windows {
+                note(ui, "Elige «PhoneBridge» como cámara y activa la cámara en la app.");
             } else if device.is_empty() {
                 warning(ui, "Falta prepararla (una sola vez). En una terminal:");
                 if let Some(path) = platform::camera_script() {
@@ -521,6 +541,55 @@ impl Window {
         });
         glass(ui, "Para otros programas", |ui| {
             note(ui, &format!("Las lecturas se reenvían por UDP a 127.0.0.1:{}", port() + 1));
+        });
+    }
+
+    fn files(&mut self, ui: &mut egui::Ui) {
+        self.permission(ui, "files", "Permitir el intercambio de archivos");
+        // Soltar un archivo sobre la ventana lo envía.
+        for file in ui.input(|i| i.raw.dropped_files.clone()) {
+            request(&format!("send {}", file.path().display()));
+            self.updated = None;
+        }
+        let transfer = self.status.transfer.clone();
+        glass(ui, "Enviar al teléfono", |ui| {
+            if ui.button("Elegir un archivo...").clicked() {
+                // El diálogo se abre en otro hilo para no congelar la ventana.
+                std::thread::spawn(|| {
+                    if let Some(path) = platform::pick_file() {
+                        request(&format!("send {path}"));
+                    }
+                });
+            }
+            note(ui, "También puedes arrastrarlo a la ventana o escribir su ruta:");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
+                if ui.button("Enviar").clicked() && !self.path.trim().is_empty() {
+                    request(&format!("send {}", self.path.trim().trim_matches('"')));
+                    self.updated = None;
+                }
+            });
+            if !transfer.is_empty() {
+                ui.label(RichText::new(&transfer).color(ACCENT));
+            }
+        });
+        let folder = platform::downloads();
+        glass(ui, "Recibidos del teléfono", |ui| {
+            note(ui, &format!("Se guardan en {}", folder.display()));
+            note(ui, "En la app: Archivos → Enviar un archivo.");
+        });
+    }
+
+    fn notices(&mut self, ui: &mut egui::Ui) {
+        self.permission(ui, "notify", "Mostrar aquí las notificaciones del teléfono");
+        glass(ui, "Activarlas en el teléfono", |ui| {
+            note(ui, "En la app abre Avisos y concede el acceso a las notificaciones.");
+        });
+        let connected = self.status.active.is_some();
+        glass(ui, "Vibración", |ui| {
+            if ui.add_enabled(connected, egui::Button::new("Hacer vibrar el teléfono")).clicked() {
+                request("vibrate");
+            }
         });
     }
 
@@ -618,6 +687,7 @@ impl Window {
                     ["os", v] => st.windows = v == "windows",
                     ["module", m, a, u] => st.modules.push((m.into(), a == "1", u == "1")),
                     ["sensors", v] => st.sensors = v.into(),
+                    ["transfer", v] => st.transfer = v.into(),
                     ["usb", n] => st.usb = n.parse().unwrap_or(0),
                     ["active", id, t] => st.active = Some((id.into(), t.into())),
                     ["device", id, name] => st.devices.push((id.into(), name.into())),
@@ -676,7 +746,7 @@ pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([940.0, 660.0])
-            .with_min_inner_size([680.0, 480.0])
+            .with_min_inner_size([680.0, 580.0])
             .with_app_id("phonebridge"),
         ..Default::default()
     };
@@ -695,7 +765,7 @@ pub fn run() -> eframe::Result {
             visuals.widgets.hovered.weak_bg_fill = white(40);
             cc.egui_ctx.set_visuals(visuals);
             cc.egui_ctx.all_styles_mut(|style| style.spacing.button_padding = egui::vec2(14.0, 7.0));
-            Ok(Box::new(Window { status: Status::default(), updated: None, page: Page::Home, previous_sink: None, error: String::new() }))
+            Ok(Box::new(Window { status: Status::default(), updated: None, page: Page::Home, previous_sink: None, error: String::new(), path: String::new() }))
         }),
     )
 }

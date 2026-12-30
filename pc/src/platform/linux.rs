@@ -122,6 +122,35 @@ pub fn gamepad_available() -> bool {
     true
 }
 
+pub fn host_name() -> String {
+    fs::read_to_string("/etc/hostname").map(|n| n.trim().to_string()).unwrap_or_else(|_| "PC".into())
+}
+
+/// Carpeta donde se guardan los archivos que llegan del teléfono.
+pub fn downloads() -> PathBuf {
+    let xdg = Command::new("xdg-user-dir")
+        .arg("DOWNLOAD")
+        .output()
+        .ok()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| p.is_absolute());
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    // Sin carpeta de descargas configurada, xdg-user-dir devuelve la carpeta personal.
+    xdg.filter(|p| *p != home).unwrap_or_else(|| home.join("Downloads")).join("PhoneBridge")
+}
+
+pub fn notify(title: &str, body: &str) {
+    let _ = Command::new("notify-send").args(["-a", "PhoneBridge", "-i", "phone", "--", title, body]).status();
+}
+
+/// Diálogo del escritorio para elegir un archivo (KDE o GTK).
+pub fn pick_file() -> Option<String> {
+    let dialogs: [(&str, &[&str]); 2] = [("kdialog", &["--getopenfilename"]), ("zenity", &["--file-selection"])];
+    let out = dialogs.iter().find_map(|(program, args)| Command::new(program).args(*args).output().ok())?;
+    let path = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
+    (out.status.success() && !path.is_empty()).then_some(path)
+}
+
 pub fn quit(sink: &str) -> ! {
     let _ = fs::remove_file(control_path());
     let (mic, source) = mic_names();

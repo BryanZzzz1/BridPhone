@@ -1,6 +1,11 @@
 package dev.phonebridge
 
 import android.Manifest
+import io.github.jaredmdobson.concentus.OpusDecoder
+import java.nio.ByteOrder
+import android.os.Vibrator
+import android.os.VibrationEffect
+import android.net.Uri
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -55,6 +60,7 @@ class BridgeService : Service() {
         @Volatile var wantSensors = false
         @Volatile var micMuted = false
         @Volatile var cameraError = ""
+        @Volatile var transfer = ""
         @Volatile var preview: ByteArray? = null
     }
 
@@ -68,6 +74,16 @@ class BridgeService : Service() {
         val outgoing = ArrayBlockingQueue<Pair<Int, ByteArray>>(120)
         val audio = ArrayBlockingQueue<ByteArray>(100)
         var lost = 0
+        private val opus = OpusDecoder(48000, 2)
+        private val samples = ShortArray(CHUNK / 2)
+
+        /** 5 ms de Opus convertidos a PCM. */
+        fun decode(data: ByteArray): ByteArray {
+            opus.decode(data, 0, data.size, samples, 0, CHUNK / FRAME, false)
+            return ByteArray(CHUNK).also {
+                ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples)
+            }
+        }
         var expected: Long? = null
         var counter = 0L
         var pc: InetSocketAddress? = null
@@ -219,6 +235,42 @@ class BridgeService : Service() {
         }
     }
 
+    fun notifyPc(message: String) {
+        if (connected) session?.outgoing?.offer(NOTIFY to message.toByteArray())
+    }
+
+    /** Pide al PC audio comprimido o sin comprimir. */
+    fun applyCodec() {
+        if (connected) session?.outgoing?.offer(CONTROL to codec())
+    }
+
+    private fun codec() = "CODEC ${if (prefs.getInt("codec", 0) == 1) "opus" else "pcm"}".toByteArray()
+
+    fun upload(uri: Uri) {
+        val s = session
+        if (s == null || !connected) {
+            transfer = "Conéctate al PC para enviar archivos"
+            return
+        }
+        thread {
+            transfer = "Enviando..."
+            transfer = runCatching {
+                "Enviado: " + sendFile(this, uri) {
+                    var sent = false
+                    while (!sent && s.running && connected && session === s) {
+                        sent = s.outgoing.offer(FILE to it, 200, TimeUnit.MILLISECONDS)
+                    }
+                    sent
+                }
+            }.getOrElse { "No se pudo enviar: ${it.message}" }
+        }
+    }
+
+    private fun vibrate() {
+        getSystemService(Vibrator::class.java)
+            .vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300), -1))
+    }
+
     /** Evento de ratón o teclado. */
     fun input(event: String) {
         if (connected) session?.outgoing?.offer(INPUT to event.toByteArray())
@@ -243,6 +295,7 @@ class BridgeService : Service() {
                     }
                 }
             }
+            if (s.running && !connected && prefs.getInt("usb", 0) == 0) relocate()
             if (session === s) {
                 connected = false
                 applyModules()
@@ -250,6 +303,12 @@ class BridgeService : Service() {
             if (s.running) Thread.sleep(wait)
             wait = minOf(wait * 2, 5000L)
         }
+    }
+
+    private fun relocate() {
+        val pin = prefs.getString("pin", null) ?: return
+        val pc = Discovery.search().firstOrNull { it.pin == pin } ?: return
+        if (pc.host != prefs.getString("host", "")) prefs.edit().putString("host", pc.host).apply()
     }
 
     private fun converse(s: Session, ready: () -> Unit) {
@@ -303,16 +362,24 @@ class BridgeService : Service() {
             detail = if (usb) "Por USB · cifrado" else "Por Wi-Fi · cifrado"
             ready()
             applyModules()
+            applyCodec()
+            val incoming = IncomingFile(this)
             val writer = thread { write(s, link, usb) }
             val listener = socket?.let { thread { listen(s, it) } }
             try {
                 while (s.running) {
                     val (type, data) = link.receive()
-                    if (type == AUDIO && data.size == 8 + CHUNK) {
-                        s.push(ByteBuffer.wrap(data).long, data.copyOfRange(8, data.size))
+                    when {
+                        type == AUDIO && data.size == 8 + CHUNK ->
+                            s.push(ByteBuffer.wrap(data).long, data.copyOfRange(8, data.size))
+                        type == AUDIO_OPUS && data.size > 8 ->
+                            s.push(ByteBuffer.wrap(data).long, s.decode(data.copyOfRange(8, data.size)))
+                        type == FILE -> incoming.accept(data)?.let { transfer = it }
+                        type == VIBRATE -> vibrate()
                     }
                 }
             } finally {
+                incoming.cancel()
                 s.link = null
                 s.udp = null
                 socket?.close()
@@ -355,11 +422,13 @@ class BridgeService : Service() {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
                 socket.receive(packet)
-                if (packet.length != 9 + CHUNK + 16 || buffer[0].toInt() != AUDIO) continue
+                val type = buffer[0].toInt()
+                if (packet.length < 9 + 16 || (type != AUDIO && type != AUDIO_OPUS)) continue
                 val counter = ByteBuffer.wrap(buffer, 1, 8).long
                 cipher.init(Cipher.DECRYPT_MODE, s.key, s.nonce(0, counter))
-                cipher.updateAAD(byteArrayOf(AUDIO.toByte()))
-                s.push(counter, cipher.doFinal(buffer, 9, packet.length - 9))
+                cipher.updateAAD(byteArrayOf(type.toByte()))
+                val sound = cipher.doFinal(buffer, 9, packet.length - 9)
+                if (type == AUDIO_OPUS) s.push(counter, s.decode(sound)) else if (sound.size == CHUNK) s.push(counter, sound)
             } catch (e: Exception) {
                 // Paquete no auténtico o socket cerrado.
             }

@@ -50,14 +50,18 @@ El PC puede estar conectado por **cable** y el teléfono por **Wi-Fi**: basta co
 |:-:|---|:-:|:-:|
 | 🎧 | Audio del PC al teléfono | ✅ | ✅ |
 | 🎤 | Micrófono del teléfono | ✅ | ⚠️ con VB-CABLE |
-| 📷 | Cámara como webcam (frontal o trasera) | ✅ | ❌ |
+| 📷 | Cámara como webcam (frontal o trasera) | ✅ | ✅ con el instalador |
 | 🖱️ | Touchpad, teclado y puntero aéreo | ✅ | ✅ |
 | 🧭 | Sensores | ✅ | ✅ |
 | 🎮 | Mando Bluetooth del móvil como mando del PC | ✅ | ⚠️ con ViGEmBus |
 | 🔳 | Vinculación por QR o código | ✅ | ✅ |
 | 🔌 | Conexión por USB | ✅ | ✅ |
+| 🔎 | Búsqueda automática del PC en la red | ✅ | ✅ |
+| 🗜️ | Audio comprimido con Opus (opcional) | ✅ | ✅ |
+| 📁 | Enviar y recibir archivos | ✅ | ✅ |
+| 🔔 | Notificaciones del teléfono en el PC y vibración | ✅ | ✅ |
 
-> En Windows la webcam virtual todavía no está disponible.
+> En Windows la webcam virtual usa [softcam](https://github.com/tshino/softcam) (MIT).
 
 ## 📦 Instalación
 
@@ -176,7 +180,5 @@ git tag v0.5.0 && git push origin v0.5.0
 
 ## 🗺️ Pendiente
 
-- [ ] Descubrimiento automático en la red
-- [ ] Compresión Opus
-- [ ] Compartir archivos, notificaciones y vibración
-- [ ] Webcam virtual en Windows
+- [ ] Controlador de altavoz virtual propio para Windows
+- [ ] Vibración del mando según el juego

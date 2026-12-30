@@ -20,7 +20,7 @@ jobs:
           path: dist/*
 
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022 # incluye las herramientas v143 que usa softcam
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,6 +28,21 @@ jobs:
       - run: |
           mkdir dist
           Compress-Archive -Path pc/target/release/phonebridge.exe,packaging/windows/LEEME.txt -DestinationPath dist/phonebridge-windows-x86_64.zip
+      # Webcam virtual: filtro DirectShow de código abierto (MIT), compilado desde una revisión fija.
+      - uses: actions/checkout@v4
+        with:
+          repository: tshino/softcam
+          ref: 35349254167528884873e41c0b7e6b1939c74d26
+          path: softcam
+      - uses: microsoft/setup-msbuild@v2
+      - name: Webcam virtual
+        run: |
+          $source = "softcam/src/softcam/softcam.cpp"
+          (Get-Content $source -Raw).Replace('L"DirectShow Softcam"', 'L"PhoneBridge"') | Set-Content $source
+          msbuild softcam/softcam.sln /t:softcam /p:Configuration=Release /p:Platform=x64 /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item softcam/x64/Release/softcam.dll packaging/windows/softcam.dll
+          Copy-Item softcam/LICENSE packaging/windows/softcam-LICENSE.txt
       - name: Instalador
         run: |
           choco install innosetup -y --no-progress

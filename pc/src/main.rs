@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod daemon;
+mod extras;
 mod gui;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(unix, path = "platform/linux.rs")]

@@ -35,6 +35,9 @@ Name: "firewall"; Description: "Permitir la conexión del teléfono en redes pri
 [Files]
 Source: "..\..\pc\target\release\phonebridge.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LEEME.txt"; DestDir: "{app}"; Flags: ignoreversion
+; Webcam virtual "PhoneBridge". Solo está si se compiló antes (lo hace GitHub Actions).
+Source: "softcam.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete skipifsourcedoesntexist
+Source: "softcam-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\PhoneBridge"; Filename: "{app}\phonebridge.exe"

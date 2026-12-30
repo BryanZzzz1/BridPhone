@@ -2,7 +2,7 @@
 
 Cómo compilar PhoneBridge en Windows, cómo está hecho y dónde tocar para añadir funciones.
 
-> Las funciones nuevas de la 0.6.0 (elegir salida, mandos, instalador) aún no se han probado en un Windows real.
+> Las funciones de las versiones 0.6.0 y 0.7.0 aún no se han probado en un Windows real.
 
 ## 1. Preparar el equipo
 
@@ -69,6 +69,8 @@ Con [Inno Setup 6](https://jrsoftware.org/isinfo.php), después de compilar:
 
 Se genera en `dist\`. GitHub Actions también lo crea.
 
+Compilar opusic-sys (audio Opus) necesita además **CMake** (incluido en las Build Tools).
+
 ## 3. Estructura
 
 ```
@@ -110,6 +112,12 @@ El PC escucha en el puerto **8765**, TCP (TLS) y UDP.
 | 5 | INPUT | móvil → PC | `M dx dy` · `B l\|r\|m 0\|1` · `S pasos` · `K nombre` · `T texto` · `G botones lx ly rx ry lt rt` |
 | 6 | SENSOR | móvil → PC | `Nombre: valores\|Nombre: valores` |
 | 9 | PING | móvil → PC | solo UDP, para que el PC conozca la dirección del móvil |
+| 7 | AUDIO_OPUS | PC → móvil | contador u64 + un paquete Opus de 5 ms (si el móvil envía `CODEC opus`) |
+| 8 | FILE | ambos | `0` tamaño u64 + nombre · `1` datos · `2` fin |
+| 10 | NOTIFY | móvil → PC | `título\ncuerpo` |
+| 11 | VIBRATE | PC → móvil | vacío |
+
+**Búsqueda:** el móvil difunde `PB?1` por UDP al puerto 8765 y cada PC responde `PB!|huella|nombre`.
 
 ### Vinculación
 
@@ -153,7 +161,6 @@ Ordenado de más fácil a más difícil.
 | Entrada en el menú Inicio | `windows.rs`, `ENTRIES` y `set_entry` | acceso directo en `%APPDATA%\Microsoft\Windows\Start Menu\Programs` |
 | Crear el altavoz virtual sin programas de terceros | controlador nuevo | requiere firma de Microsoft |
 | Micrófono sin VB-CABLE o con otros cables | `windows.rs`, `open_cable` | hoy busca "CABLE Input" y solo admite muestras `f32` |
-| Webcam virtual | `windows.rs`, `camera()` | Windows 11: `MFCreateVirtualCamera`; alternativa: filtro DirectShow |
 
 ### Problemas conocidos o probables
 

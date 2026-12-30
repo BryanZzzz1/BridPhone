@@ -1,10 +1,11 @@
 [package]
 name = "phonebridge"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 
 [dependencies]
 eframe = "0.38.1"
+opusic-sys = "0.7.9"
 qrcode = { version = "0.15.0", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
 ring = "0.17.14"
@@ -18,4 +19,5 @@ ksni = { version = "0.4.0", features = ["blocking"] }
 cpal = "0.15"
 if-addrs = "0.13"
 vigem-client = "0.1.4"
-windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse"] }
+zune-jpeg = "0.4"

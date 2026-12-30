@@ -7,8 +7,10 @@
 
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use crate::extras::{self, Incoming, Opus};
 use crate::platform::{self, config_dir, Input};
 use ring::rand::{SecureRandom, SystemRandom};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -26,7 +28,11 @@ const MIC: u8 = 3;
 const CAMERA: u8 = 4;
 const INPUT: u8 = 5;
 const SENSOR: u8 = 6;
-const MODULES: [&str; 4] = ["mic", "camera", "input", "sensors"];
+const AUDIO_OPUS: u8 = 7;
+const FILE: u8 = 8;
+const NOTIFY: u8 = 10;
+const VIBRATE: u8 = 11;
+const MODULES: [&str; 6] = ["mic", "camera", "input", "sensors", "files", "notify"];
 const IDLE: Duration = Duration::from_secs(8);
 
 /// Estado de un mando, con los botones y ejes de XInput.
@@ -90,6 +96,8 @@ struct Session {
     device: String,
     connection: u64,
     usb: bool,
+    /// El teléfono pidió audio comprimido.
+    opus: bool,
     out: SyncSender<Vec<u8>>,
     key: Arc<LessSafeKey>,
     /// Dirección UDP del teléfono, aprendida de su primer paquete autenticado.
@@ -106,6 +114,8 @@ struct State {
     allowed: HashMap<&'static str, bool>,
     last_use: HashMap<&'static str, Instant>,
     sensors: String,
+    /// Última transferencia de archivos, para mostrarla en la ventana.
+    transfer: String,
     fingerprint: String,
     pin: String,
 }
@@ -116,6 +126,9 @@ struct Server {
     camera: SyncSender<Vec<u8>>,
     input: Mutex<Option<Input>>,
     feed: UdpSocket,
+    incoming: Mutex<Option<Incoming>>,
+    notices: SyncSender<(String, String)>,
+    sending: AtomicBool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -254,6 +267,7 @@ impl Server {
         let Ok(key) = random_bytes::<32>() else { return refused("NO") };
         let Ok(unbound) = UnboundKey::new(&AES_256_GCM, &key) else { return refused("NO") };
         s.session = Some(Session {
+            opus: false,
             device: id.into(),
             connection,
             usb,
@@ -273,8 +287,51 @@ impl Server {
         ok
     }
 
+    fn receive_file(&self, data: &[u8]) {
+        let Some((&step, rest)) = data.split_first() else { return };
+        let mut incoming = self.incoming.lock().unwrap();
+        let result = match step {
+            extras::BEGIN => Incoming::begin(&platform::downloads(), rest).map(|i| {
+                *incoming = Some(i);
+                "Recibiendo un archivo...".to_string()
+            }),
+            extras::DATA => match incoming.as_mut() {
+                Some(i) => i.write(rest).map(|_| String::new()),
+                None => return,
+            },
+            extras::END => match incoming.take() {
+                Some(i) => i.finish().map(|path| {
+                    let _ = self.notices.try_send(("Archivo recibido".into(), path.display().to_string()));
+                    format!("Recibido: {}", path.display())
+                }),
+                None => return,
+            },
+            _ => return,
+        };
+        let message = result.unwrap_or_else(|e| {
+            *incoming = None;
+            format!("No se pudo recibir: {e}")
+        });
+        if !message.is_empty() {
+            self.state.lock().unwrap().transfer = message;
+        }
+    }
+
     fn media(&self, kind: u8, data: &[u8]) {
         match kind {
+            CONTROL if data.starts_with(b"CODEC ") => {
+                if let Some(c) = self.state.lock().unwrap().session.as_mut() {
+                    c.opus = data == b"CODEC opus";
+                }
+            }
+            FILE if self.allowed("files") => self.receive_file(data),
+            NOTIFY if self.allowed("notify") => {
+                let text = String::from_utf8_lossy(data);
+                let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+                let clean = |s: &str| s.chars().filter(|c| !c.is_control() && !"<>&".contains(*c)).take(200).collect::<String>();
+                // Cola llena: se descartan avisos antes que acumularlos.
+                let _ = self.notices.try_send((clean(title), clean(body)));
+            }
             MIC if self.allowed("mic") => {
                 let _ = self.mic.try_send(data.to_vec());
             }
@@ -340,7 +397,8 @@ impl Server {
                     stream.write_all(&frame(CONTROL, reply.as_bytes()))?;
                 }
             }
-            loop {
+            // Con un límite, para que enviar un archivo no impida seguir leyendo.
+            for _ in 0..16 {
                 match rx.try_recv() {
                     Ok(message) => stream.write_all(&message)?,
                     Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
@@ -368,6 +426,7 @@ impl Server {
             s.session = None;
             s.sensors.clear();
             drop(s);
+            *self.incoming.lock().unwrap() = None;
             if let Some(input) = self.input.lock().unwrap().as_mut() {
                 input.release();
             }
@@ -381,6 +440,13 @@ fn udp_loop(socket: UdpSocket, server: Arc<Server>) {
     let (mut connection, mut highest) = (u64::MAX, 0u64);
     loop {
         let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+        if &buf[..n] == b"PB?1" {
+            if extras::local_source(from.ip()) {
+                let pin = server.state.lock().unwrap().pin.clone();
+                let _ = socket.send_to(format!("PB!|{pin}|{}", platform::host_name()).as_bytes(), from);
+            }
+            continue;
+        }
         if n < 9 + 16 {
             continue;
         }
@@ -431,6 +497,9 @@ fn status(server: &Server) -> String {
         let in_use = s.last_use.get(m).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         out += &format!("module\t{m}\t{}\t{}\n", s.allowed[m] as u8, in_use as u8);
     }
+    if !s.transfer.is_empty() {
+        out += &format!("transfer\t{}\n", s.transfer.replace(['\n', '\t'], " "));
+    }
     if !s.sensors.is_empty() {
         out += &format!("sensors\t{}\n", s.sensors.replace(['\n', '\t'], " "));
     }
@@ -444,19 +513,25 @@ fn status(server: &Server) -> String {
 /// El micrófono recibido va a un dispositivo virtual; las pruebas usan nombres aparte.
 fn audio_loop(udp: UdpSocket, server: Arc<Server>) {
     let mut counter = 0u64;
+    let mut encoder = Opus::new();
     platform::capture(&sink(), |pcm: &[u8; CHUNK]| {
         let s = server.state.lock().unwrap();
         let Some(c) = s.session.as_ref() else { return };
         counter += 1;
+        let packed = if c.opus { encoder.as_mut().and_then(|e| e.encode(pcm)) } else { None };
+        let (kind, sound) = match &packed {
+            Some(p) => (AUDIO_OPUS, p.as_slice()),
+            None => (AUDIO, &pcm[..]),
+        };
         if c.usb {
             let mut data = counter.to_be_bytes().to_vec();
-            data.extend_from_slice(pcm);
+            data.extend_from_slice(sound);
             // Cola llena: es mejor descartar que acumular retraso.
-            let _ = c.out.try_send(frame(AUDIO, &data));
+            let _ = c.out.try_send(frame(kind, &data));
         } else if let Some(addr) = c.udp {
-            let mut body = pcm.to_vec();
-            if c.key.seal_in_place_append_tag(nonce(0, counter), Aad::from([AUDIO]), &mut body).is_ok() {
-                let mut packet = vec![AUDIO];
+            let mut body = sound.to_vec();
+            if c.key.seal_in_place_append_tag(nonce(0, counter), Aad::from([kind]), &mut body).is_ok() {
+                let mut packet = vec![kind];
                 packet.extend_from_slice(&counter.to_be_bytes());
                 packet.append(&mut body);
                 let _ = udp.send_to(&packet, addr);
@@ -466,7 +541,45 @@ fn audio_loop(udp: UdpSocket, server: Arc<Server>) {
 }
 
 /// Ejecuta una orden de la ventana y devuelve la respuesta.
-fn command(server: &Server, line: &str) -> String {
+/// Muestra los avisos de uno en uno, sin frenar la conexión.
+fn notifier() -> SyncSender<(String, String)> {
+    let (tx, rx) = sync_channel::<(String, String)>(8);
+    thread::spawn(move || {
+        for (title, body) in rx {
+            platform::notify(&title, &body);
+        }
+    });
+    tx
+}
+
+/// Envía un archivo al teléfono conectado, en segundo plano.
+fn send_to_phone(server: &Arc<Server>, path: &str) {
+    let set = |text: String| server.state.lock().unwrap().transfer = text;
+    let target = server.state.lock().unwrap().session.as_ref().map(|c| (c.out.clone(), c.connection));
+    let Some((out, connection)) = target else { return set("No hay ningún teléfono conectado".into()) };
+    if !server.allowed("files") {
+        return set("El intercambio de archivos está desactivado".into());
+    }
+    if server.sending.swap(true, Ordering::SeqCst) {
+        return set("Espera a que termine el envío anterior".into());
+    }
+    let (server, path) = (server.clone(), PathBuf::from(path));
+    thread::spawn(move || {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        server.state.lock().unwrap().transfer = format!("Enviando {name}...");
+        let result = extras::send_file(&path, |message| {
+            let alive = server.state.lock().unwrap().session.as_ref().is_some_and(|c| c.connection == connection);
+            alive && server.allowed("files") && out.send(frame(FILE, &message)).is_ok()
+        });
+        server.state.lock().unwrap().transfer = match result {
+            Ok(()) => format!("Enviado: {name}"),
+            Err(e) => format!("No se pudo enviar {name}: {e}"),
+        };
+        server.sending.store(false, Ordering::SeqCst);
+    });
+}
+
+fn command(server: &Arc<Server>, line: &str) -> String {
     match line.split_once(' ').unwrap_or((line, "")) {
         ("status", _) => return status(server),
         ("forget", id) => {
@@ -490,6 +603,12 @@ fn command(server: &Server, line: &str) -> String {
         ("output", name) => {
             if let Err(e) = platform::choose_output(name) {
                 eprintln!("No se pudo guardar la salida: {e}");
+            }
+        }
+        ("send", path) => send_to_phone(server, path),
+        ("vibrate", _) => {
+            if let Some(c) = server.state.lock().unwrap().session.as_ref() {
+                let _ = c.out.try_send(frame(VIBRATE, &[]));
             }
         }
         ("quit", _) => platform::quit(&sink()),
@@ -540,6 +659,7 @@ pub fn run() -> io::Result<()> {
             allowed: load_allowed(),
             last_use: HashMap::new(),
             sensors: String::new(),
+            transfer: String::new(),
             fingerprint,
             pin,
         }),
@@ -547,6 +667,9 @@ pub fn run() -> io::Result<()> {
         camera: platform::camera(),
         input: Mutex::new(Input::new().map_err(|e| eprintln!("Sin teclado/ratón virtual: {e}")).ok()),
         feed: UdpSocket::bind("127.0.0.1:0")?,
+        incoming: Mutex::new(None),
+        notices: notifier(),
+        sending: AtomicBool::new(false),
     });
 
     let (s, u) = (server.clone(), udp.try_clone()?);

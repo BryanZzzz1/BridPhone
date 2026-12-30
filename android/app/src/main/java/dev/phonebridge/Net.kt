@@ -18,6 +18,10 @@ const val MIC = 3
 const val CAMERA = 4
 const val INPUT = 5
 const val SENSOR = 6
+const val AUDIO_OPUS = 7
+const val FILE = 8
+const val NOTIFY = 10
+const val VIBRATE = 11
 const val PING = 9
 
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
