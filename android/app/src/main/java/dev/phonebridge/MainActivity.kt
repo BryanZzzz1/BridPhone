@@ -1,6 +1,8 @@
 package dev.phonebridge
 
 import android.Manifest
+import android.text.format.Formatter
+import android.text.TextUtils
 import android.net.Uri
 import android.content.pm.PackageInstaller
 import android.annotation.SuppressLint
@@ -196,6 +198,7 @@ class MainActivity : Activity() {
         window.statusBarColor = NIGHT
         window.navigationBarColor = NIGHT
         show(if (prefs.getString("token", null) == null) Page.CONNECTION else Page.HOME)
+        if (savedInstanceState == null) shared(intent)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
     }
 
@@ -431,8 +434,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == PICK_FILE && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            service?.upload(uri) ?: notice("Conéctate al PC para enviar archivos")
+            val many = data?.clipData
+            val uris = if (many != null) (0 until many.itemCount).map { many.getItemAt(it).uri } else listOfNotNull(data?.data)
+            val bridge = service ?: return notice("Conéctate al PC para enviar archivos")
+            uris.forEach { bridge.upload(it) }
         }
         if (requestCode != SCAN) return
         val parts = data?.getStringExtra(ScanActivity.RESULT)?.split('|') ?: return
@@ -722,17 +727,122 @@ class MainActivity : Activity() {
     // ---- archivos y avisos ----
 
     private fun files() {
-        val state = text("", 15f, TEXT)
-        card(
-            "ARCHIVOS", state,
-            button("Enviar un archivo al PC", primary = true) {
-                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        val pick = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = RippleDrawable(
+                ColorStateList.valueOf(tint(Page.FILES.color, 70)),
+                shape(tint(Page.FILES.color, 30), 24, tint(Page.FILES.color, 150)), null
+            )
+            setPadding(dp(20), dp(26), dp(20), dp(24))
+            addView(badge(Page.FILES.icon, Page.FILES.color, 72))
+            addView(text("Enviar archivos al PC", 20f, TEXT).apply {
+                typeface = bold()
+                gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, dp(4))
+            })
+            addView(text("Toca para elegir uno o varios. También puedes usar «Compartir» en otra app.", 13f).apply {
+                gravity = Gravity.CENTER
+            })
+            setOnClickListener {
+                val choose = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 @Suppress("DEPRECATION")
-                startActivityForResult(pick, PICK_FILE)
-            },
-            text("Lo que envíes desde el PC se guarda en Descargas/PhoneBridge.")
-        )
-        onTick = { state.text = BridgeService.transfer.ifEmpty { "Listo" } }
+                startActivityForResult(choose, PICK_FILE)
+            }
+        }
+        column.addView(pick, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(list)
+        var shown = ""
+        onTick = {
+            // Solo se vuelve a dibujar cuando algo cambió, para no perder toques.
+            val now = Transfer.list.joinToString { "${it.name}/${it.state}/${it.done}" }
+            if (now != shown || list.childCount == 0) {
+                shown = now
+                drawTransfers(list)
+            }
+        }
+    }
+
+    private fun size(bytes: Long) = Formatter.formatShortFileSize(this, maxOf(bytes, 0))
+
+    private fun drawTransfers(list: LinearLayout) {
+        list.removeAllViews()
+        if (Transfer.list.isEmpty()) {
+            list.addView(text("Lo que envíes desde el PC se guarda en Descargas/PhoneBridge.", 13f).apply {
+                gravity = Gravity.CENTER
+            })
+            return
+        }
+        Transfer.list.forEach { item ->
+            val way = if (item.incoming) "Del PC" else "Al PC"
+            val (state, color) = when (item.state) {
+                Transfer.WAITING -> "En espera" to MUTED
+                Transfer.ACTIVE -> "${size(item.done)} de ${size(item.total)}" to Page.FILES.color
+                Transfer.DONE -> "Completado · ${size(item.total)}" to ACCENT
+                else -> "No se completó: ${item.error}" to Color.rgb(251, 113, 133)
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = glass()
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                addView(text(item.name, 15f, TEXT).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                })
+                addView(text("$way · $state", 12.5f, color))
+            }
+            if (item.state == Transfer.ACTIVE) {
+                row.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    progress = (item.done * 1000 / maxOf(item.total, 1)).toInt()
+                    progressTintList = ColorStateList.valueOf(Page.FILES.color)
+                })
+            }
+            if (!item.incoming && item.state < Transfer.DONE) {
+                row.addView(button("Cancelar") { item.cancelled = true })
+            }
+            val saved = item.saved
+            if (saved != null) {
+                row.addView(button("Abrir") { openFile(saved) })
+            }
+            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+        if (Transfer.list.any { it.state >= Transfer.DONE }) {
+            list.addView(button("Limpiar lista") { Transfer.list.removeAll { it.state >= Transfer.DONE } })
+        }
+    }
+
+    private fun openFile(uri: Uri) {
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, contentResolver.getType(uri) ?: "*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(view) }.onFailure { notice("No hay ninguna app para abrir este archivo") }
+    }
+
+    /** Archivos que otra app manda con «Compartir». Se confirma antes de enviar nada. */
+    private fun shared(intent: Intent) {
+        @Suppress("DEPRECATION")
+        val uris = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }.filter {
+            // Nunca archivos internos de esta app, que otra podría pedir que enviemos.
+            it.scheme == "content" && it.authority?.contains(packageName) == false
+        }
+        if (uris.isEmpty()) return notice("Solo se pueden enviar archivos")
+        show(Page.FILES)
+        if (!BridgeService.connected) return notice("Conéctate al PC y vuelve a compartir")
+        AlertDialog.Builder(this)
+            .setTitle("Enviar al PC")
+            .setMessage(uris.joinToString("\n") { describe(this, it).first }.take(400))
+            .setPositiveButton("Enviar") { _, _ -> uris.forEach { service?.upload(it) } }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun noticesOn(): Boolean {
@@ -839,6 +949,7 @@ class MainActivity : Activity() {
     /** Respuesta del instalador del sistema. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        shared(intent)
         if (intent.action != Updater.ACTION) return
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {

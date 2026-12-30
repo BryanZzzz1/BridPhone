@@ -143,12 +143,28 @@ pub fn notify(title: &str, body: &str) {
     let _ = Command::new("notify-send").args(["-a", "PhoneBridge", "-i", "phone", "--", title, body]).status();
 }
 
-/// Diálogo del escritorio para elegir un archivo (KDE o GTK).
-pub fn pick_file() -> Option<String> {
-    let dialogs: [(&str, &[&str]); 2] = [("kdialog", &["--getopenfilename"]), ("zenity", &["--file-selection"])];
-    let out = dialogs.iter().find_map(|(program, args)| Command::new(program).args(*args).output().ok())?;
-    let path = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
-    (out.status.success() && !path.is_empty()).then_some(path)
+/// Diálogo del escritorio para elegir archivos (KDE o GTK).
+pub fn pick_files() -> Vec<String> {
+    let dialogs: [(&str, &[&str]); 2] = [
+        ("kdialog", &["--multiple", "--separate-output", "--getopenfilename"]),
+        ("zenity", &["--file-selection", "--multiple", "--separator=\n"]),
+    ];
+    let out = dialogs.iter().find_map(|(program, args)| Command::new(program).args(*args).output().ok());
+    out.filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// Abre una carpeta o un archivo con el programa del sistema.
+pub fn open(path: &Path) {
+    if let Ok(mut child) = Command::new("xdg-open").arg(path).spawn() {
+        thread::spawn(move || child.wait());
+    }
+}
+
+/// En Wayland la ventana no recibe archivos arrastrados.
+pub fn can_drop() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_none()
 }
 
 pub fn quit(sink: &str) -> ! {

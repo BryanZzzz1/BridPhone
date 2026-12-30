@@ -125,12 +125,24 @@ $m::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShe
         .status();
 }
 
-pub fn pick_file() -> Option<String> {
+pub fn pick_files() -> Vec<String> {
     const SCRIPT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;\
-$d=New-Object System.Windows.Forms.OpenFileDialog;if($d.ShowDialog() -eq 'OK'){$d.FileName}";
-    let out = command(Path::new("powershell")).args(["-NoProfile", "-STA", "-Command", SCRIPT]).output().ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
+$d=New-Object System.Windows.Forms.OpenFileDialog;$d.Multiselect=$true;if($d.ShowDialog() -eq 'OK'){$d.FileNames}";
+    command(Path::new("powershell"))
+        .args(["-NoProfile", "-STA", "-Command", SCRIPT])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+pub fn open(path: &Path) {
+    if let Ok(mut child) = Command::new("explorer").arg(path).spawn() {
+        thread::spawn(move || child.wait());
+    }
+}
+
+pub fn can_drop() -> bool {
+    true
 }
 
 pub fn find_adb() -> PathBuf {

@@ -30,6 +30,7 @@ import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -60,7 +61,8 @@ class BridgeService : Service() {
         @Volatile var wantSensors = false
         @Volatile var micMuted = false
         @Volatile var cameraError = ""
-        @Volatile var transfer = ""
+        /** Los envíos van de uno en uno. */
+        private val uploads = Executors.newSingleThreadExecutor()
         @Volatile var preview: ByteArray? = null
     }
 
@@ -246,23 +248,27 @@ class BridgeService : Service() {
 
     private fun codec() = "CODEC ${if (prefs.getInt("codec", 0) == 1) "opus" else "pcm"}".toByteArray()
 
+    /** Pone un archivo en la cola de envío al PC. */
     fun upload(uri: Uri) {
         val s = session
-        if (s == null || !connected) {
-            transfer = "Conéctate al PC para enviar archivos"
-            return
+        val (name, total) = describe(this, uri)
+        val item = Transfer(name, false).also {
+            it.total = total
+            Transfer.add(it)
         }
-        thread {
-            transfer = "Enviando..."
-            transfer = runCatching {
-                "Enviado: " + sendFile(this, uri) {
+        if (s == null || !connected) return item.fail("no hay conexión con el PC")
+        uploads.execute {
+            if (item.cancelled) return@execute item.fail("cancelado")
+            item.state = Transfer.ACTIVE
+            runCatching {
+                sendFile(this, uri, item) {
                     var sent = false
                     while (!sent && s.running && connected && session === s) {
                         sent = s.outgoing.offer(FILE to it, 200, TimeUnit.MILLISECONDS)
                     }
                     sent
                 }
-            }.getOrElse { "No se pudo enviar: ${it.message}" }
+            }.onSuccess { item.state = Transfer.DONE }.onFailure { item.fail(it.message ?: "error") }
         }
     }
 
@@ -374,7 +380,7 @@ class BridgeService : Service() {
                             s.push(ByteBuffer.wrap(data).long, data.copyOfRange(8, data.size))
                         type == AUDIO_OPUS && data.size > 8 ->
                             s.push(ByteBuffer.wrap(data).long, s.decode(data.copyOfRange(8, data.size)))
-                        type == FILE -> incoming.accept(data)?.let { transfer = it }
+                        type == FILE -> incoming.accept(data)
                         type == VIBRATE && data.isEmpty() -> vibrate()
                         type == VIBRATE && data.size == 4 -> Gamepad.rumble(
                             this, data[0].toInt() and 0xff, data[1].toInt() and 0xff,
@@ -383,7 +389,7 @@ class BridgeService : Service() {
                     }
                 }
             } finally {
-                incoming.cancel()
+                incoming.cancel("se perdió la conexión")
                 Gamepad.rumble(this, 0, 0, 0)
                 s.link = null
                 s.udp = null

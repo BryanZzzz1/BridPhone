@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub const BEGIN: u8 = 0; // u64 tamaño + nombre
 pub const DATA: u8 = 1;
 pub const END: u8 = 2;
+/// El envío se canceló: descartar lo recibido.
+pub const ABORT: u8 = 3;
 const MAX_FILE: u64 = 4 << 30;
 const PIECE: usize = 32 * 1024;
 
@@ -94,6 +96,7 @@ pub struct Incoming {
     part: PathBuf,
     dir: PathBuf,
     name: String,
+    size: u64,
     left: u64,
 }
 
@@ -108,7 +111,12 @@ impl Incoming {
         fs::create_dir_all(dir)?;
         let part = free_path(dir, &format!("{name}.part"));
         let file = File::options().write(true).create_new(true).open(&part)?;
-        Ok(Self { file, part, dir: dir.into(), name, left: size })
+        Ok(Self { file, part, dir: dir.into(), name, size, left: size })
+    }
+
+    /// Nombre, bytes recibidos y total.
+    pub fn progress(&self) -> (&str, u64, u64) {
+        (&self.name, self.size - self.left, self.size)
     }
 
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {

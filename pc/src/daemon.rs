@@ -10,6 +10,7 @@ use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use crate::extras::{self, Incoming, Opus};
 use crate::platform::{self, config_dir, Input};
 use ring::rand::{SecureRandom, SystemRandom};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::fs;
@@ -38,6 +39,23 @@ const IDLE: Duration = Duration::from_secs(8);
 /// Estado de un mando, con los botones y ejes de XInput.
 /// Aviso de vibración que el juego pide al mando: motor fuerte, motor suave y milisegundos.
 pub type Rumble = Arc<dyn Fn(u8, u8, u16) + Send + Sync>;
+
+/// Una transferencia de archivo, para mostrarla en la ventana.
+struct Transfer {
+    id: u64,
+    incoming: bool,
+    state: u8, // WAITING, ACTIVE, DONE o FAILED
+    done: u64,
+    total: u64,
+    name: String,
+    /// Dónde quedó guardado, o por qué falló.
+    detail: String,
+}
+
+const WAITING: u8 = 0;
+const ACTIVE: u8 = 1;
+const DONE: u8 = 2;
+const FAILED: u8 = 3;
 
 pub struct Pad {
     pub buttons: u16,
@@ -119,6 +137,8 @@ struct State {
     sensors: String,
     /// Última transferencia de archivos, para mostrarla en la ventana.
     transfer: String,
+    files: Vec<Transfer>,
+    next_file: u64,
     fingerprint: String,
     pin: String,
 }
@@ -129,9 +149,10 @@ struct Server {
     camera: SyncSender<Vec<u8>>,
     input: Mutex<Option<Input>>,
     feed: UdpSocket,
-    incoming: Mutex<Option<Incoming>>,
+    incoming: Mutex<Option<(u64, Incoming)>>,
     notices: SyncSender<(String, String)>,
-    sending: AtomicBool,
+    queue: Sender<(u64, u64, PathBuf)>,
+    cancel: AtomicBool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -290,33 +311,68 @@ impl Server {
         ok
     }
 
+    /// Añade una transferencia a la lista y devuelve su número.
+    fn track(&self, incoming: bool, state: u8, name: &str, total: u64) -> u64 {
+        let mut s = self.state.lock().unwrap();
+        s.next_file += 1;
+        let id = s.next_file;
+        let name = name.replace(['\n', '\t'], " ");
+        s.files.push(Transfer { id, incoming, state, done: 0, total, name, detail: String::new() });
+        // Se conservan las últimas 12 terminadas.
+        while s.files.len() > 12 {
+            let Some(old) = s.files.iter().position(|f| f.state >= DONE) else { break };
+            s.files.remove(old);
+        }
+        id
+    }
+
+    fn update_file(&self, id: u64, change: impl FnOnce(&mut Transfer)) {
+        if let Some(f) = self.state.lock().unwrap().files.iter_mut().find(|f| f.id == id) {
+            change(f);
+        }
+    }
+
     fn receive_file(&self, data: &[u8]) {
         let Some((&step, rest)) = data.split_first() else { return };
         let mut incoming = self.incoming.lock().unwrap();
-        let result = match step {
-            extras::BEGIN => Incoming::begin(&platform::downloads(), rest).map(|i| {
-                *incoming = Some(i);
-                "Recibiendo un archivo...".to_string()
-            }),
-            extras::DATA => match incoming.as_mut() {
-                Some(i) => i.write(rest).map(|_| String::new()),
-                None => return,
+        match step {
+            extras::BEGIN => match Incoming::begin(&platform::downloads(), rest) {
+                Ok(file) => {
+                    let (name, _, total) = file.progress();
+                    let id = self.track(true, ACTIVE, name, total);
+                    *incoming = Some((id, file));
+                }
+                Err(e) => self.state.lock().unwrap().transfer = format!("No se pudo recibir: {e}"),
             },
-            extras::END => match incoming.take() {
-                Some(i) => i.finish().map(|path| {
-                    let _ = self.notices.try_send(("Archivo recibido".into(), path.display().to_string()));
-                    format!("Recibido: {}", path.display())
-                }),
-                None => return,
-            },
-            _ => return,
-        };
-        let message = result.unwrap_or_else(|e| {
-            *incoming = None;
-            format!("No se pudo recibir: {e}")
-        });
-        if !message.is_empty() {
-            self.state.lock().unwrap().transfer = message;
+            extras::DATA => {
+                let Some((id, file)) = incoming.as_mut() else { return };
+                let (id, result) = (*id, file.write(rest));
+                let done = file.progress().1;
+                match result {
+                    Ok(()) => self.update_file(id, |f| f.done = done),
+                    Err(e) => {
+                        *incoming = None;
+                        self.update_file(id, |f| (f.state, f.detail) = (FAILED, e.to_string()));
+                    }
+                }
+            }
+            extras::END => {
+                let Some((id, file)) = incoming.take() else { return };
+                match file.finish() {
+                    Ok(path) => {
+                        let path = path.display().to_string();
+                        let _ = self.notices.try_send(("Archivo recibido".into(), path.clone()));
+                        self.update_file(id, |f| (f.state, f.done, f.detail) = (DONE, f.total, path));
+                    }
+                    Err(e) => self.update_file(id, |f| (f.state, f.detail) = (FAILED, e.to_string())),
+                }
+            }
+            extras::ABORT => {
+                if let Some((id, _)) = incoming.take() {
+                    self.update_file(id, |f| (f.state, f.detail) = (FAILED, "cancelado en el teléfono".into()));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -429,7 +485,9 @@ impl Server {
             s.session = None;
             s.sensors.clear();
             drop(s);
-            *self.incoming.lock().unwrap() = None;
+            if let Some((id, _)) = self.incoming.lock().unwrap().take() {
+                self.update_file(id, |f| (f.state, f.detail) = (FAILED, "se perdió la conexión".into()));
+            }
             if let Some(input) = self.input.lock().unwrap().as_mut() {
                 input.release();
             }
@@ -503,6 +561,13 @@ fn status(server: &Server) -> String {
     if !s.transfer.is_empty() {
         out += &format!("transfer\t{}\n", s.transfer.replace(['\n', '\t'], " "));
     }
+    for f in &s.files {
+        let detail = f.detail.replace(['\n', '\t'], " ");
+        out += &format!(
+            "file\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            f.incoming as u8, f.state, f.done, f.total, f.name, detail
+        );
+    }
     if !s.sensors.is_empty() {
         out += &format!("sensors\t{}\n", s.sensors.replace(['\n', '\t'], " "));
     }
@@ -555,31 +620,65 @@ fn notifier() -> SyncSender<(String, String)> {
     tx
 }
 
-/// Envía un archivo al teléfono conectado, en segundo plano.
+/// Pone un archivo en la cola de envío al teléfono conectado.
 fn send_to_phone(server: &Arc<Server>, path: &str) {
-    let set = |text: String| server.state.lock().unwrap().transfer = text;
-    let target = server.state.lock().unwrap().session.as_ref().map(|c| (c.out.clone(), c.connection));
-    let Some((out, connection)) = target else { return set("No hay ningún teléfono conectado".into()) };
+    let set = |text: &str| server.state.lock().unwrap().transfer = text.into();
+    let connection = server.state.lock().unwrap().session.as_ref().map(|c| c.connection);
+    let Some(connection) = connection else { return set("No hay ningún teléfono conectado") };
     if !server.allowed("files") {
-        return set("El intercambio de archivos está desactivado".into());
+        return set("El intercambio de archivos está desactivado");
     }
-    if server.sending.swap(true, Ordering::SeqCst) {
-        return set("Espera a que termine el envío anterior".into());
-    }
-    let (server, path) = (server.clone(), PathBuf::from(path));
-    thread::spawn(move || {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        server.state.lock().unwrap().transfer = format!("Enviando {name}...");
+    let path = PathBuf::from(path);
+    let Ok(meta) = std::fs::metadata(&path) else { return set("No se encuentra ese archivo") };
+    set("");
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let id = server.track(false, WAITING, &name, meta.len());
+    let _ = server.queue.send((id, connection, path));
+}
+
+/// Envía los archivos de la cola de uno en uno.
+fn sender_loop(server: Arc<Server>, queue: Receiver<(u64, u64, PathBuf)>) {
+    for (id, connection, path) in queue {
+        let waiting = server.state.lock().unwrap().files.iter().any(|f| f.id == id && f.state == WAITING);
+        let out = server
+            .state
+            .lock()
+            .unwrap()
+            .session
+            .as_ref()
+            .filter(|c| c.connection == connection)
+            .map(|c| c.out.clone());
+        if !waiting {
+            continue; // cancelado antes de empezar
+        }
+        let Some(out) = out else {
+            server.update_file(id, |f| (f.state, f.detail) = (FAILED, "se perdió la conexión".into()));
+            continue;
+        };
+        server.cancel.store(false, Ordering::SeqCst);
+        server.update_file(id, |f| f.state = ACTIVE);
         let result = extras::send_file(&path, |message| {
             let alive = server.state.lock().unwrap().session.as_ref().is_some_and(|c| c.connection == connection);
-            alive && server.allowed("files") && out.send(frame(FILE, &message)).is_ok()
+            if !alive || !server.allowed("files") || server.cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            let size = if message[0] == extras::DATA { message.len() as u64 - 1 } else { 0 };
+            let sent = out.send(frame(FILE, &message)).is_ok();
+            if sent {
+                server.update_file(id, |f| f.done += size);
+            }
+            sent
         });
-        server.state.lock().unwrap().transfer = match result {
-            Ok(()) => format!("Enviado: {name}"),
-            Err(e) => format!("No se pudo enviar {name}: {e}"),
-        };
-        server.sending.store(false, Ordering::SeqCst);
-    });
+        let cancelled = server.cancel.load(Ordering::SeqCst);
+        if result.is_err() {
+            let _ = out.send(frame(FILE, &[extras::ABORT]));
+        }
+        server.update_file(id, |f| match result {
+            Ok(()) => f.state = DONE,
+            Err(_) if cancelled => (f.state, f.detail) = (FAILED, "cancelado".into()),
+            Err(e) => (f.state, f.detail) = (FAILED, e.to_string()),
+        });
+    }
 }
 
 fn command(server: &Arc<Server>, line: &str) -> String {
@@ -609,6 +708,19 @@ fn command(server: &Arc<Server>, line: &str) -> String {
             }
         }
         ("send", path) => send_to_phone(server, path),
+        ("cancel", _) => {
+            server.cancel.store(true, Ordering::SeqCst);
+            for f in &mut server.state.lock().unwrap().files {
+                if !f.incoming && f.state == WAITING {
+                    (f.state, f.detail) = (FAILED, "cancelado".into());
+                }
+            }
+        }
+        ("clear", _) => {
+            let mut s = server.state.lock().unwrap();
+            s.files.retain(|f| f.state < DONE);
+            s.transfer.clear();
+        }
         ("vibrate", _) => {
             if let Some(c) = server.state.lock().unwrap().session.as_ref() {
                 let _ = c.out.try_send(frame(VIBRATE, &[]));
@@ -657,6 +769,7 @@ pub fn run() -> io::Result<()> {
         // Cola llena: se pierde una vibración antes que frenar al juego.
         let _ = rumble_tx.try_send([strong, weak, a, b]);
     });
+    let (queue_tx, queue_rx) = channel();
     let server = Arc::new(Server {
         state: Mutex::new(State {
             code: new_code(),
@@ -669,6 +782,8 @@ pub fn run() -> io::Result<()> {
             last_use: HashMap::new(),
             sensors: String::new(),
             transfer: String::new(),
+            files: Vec::new(),
+            next_file: 0,
             fingerprint,
             pin,
         }),
@@ -678,7 +793,8 @@ pub fn run() -> io::Result<()> {
         feed: UdpSocket::bind("127.0.0.1:0")?,
         incoming: Mutex::new(None),
         notices: notifier(),
-        sending: AtomicBool::new(false),
+        queue: queue_tx,
+        cancel: AtomicBool::new(false),
     });
 
     let s = server.clone();
@@ -689,6 +805,8 @@ pub fn run() -> io::Result<()> {
             }
         }
     });
+    let s = server.clone();
+    thread::spawn(move || sender_loop(s, queue_rx));
     let (s, u) = (server.clone(), udp.try_clone()?);
     thread::spawn(move || udp_loop(u, s));
     let s = server.clone();

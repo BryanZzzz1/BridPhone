@@ -19,6 +19,24 @@ fn local_ip() -> String {
         .unwrap_or_else(|_| "sin red".into())
 }
 
+struct FileRow {
+    incoming: bool,
+    state: u8,
+    done: u64,
+    total: u64,
+    name: String,
+    detail: String,
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.0} kB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
+}
+
 #[derive(Default)]
 struct Status {
     online: bool,
@@ -38,6 +56,7 @@ struct Status {
     modules: Vec<(String, bool, bool)>,
     sensors: String,
     transfer: String,
+    files: Vec<FileRow>,
     default_sink: String,
     ip: String,
     networks: Vec<(&'static str, String)>,
@@ -82,8 +101,6 @@ struct Window {
     page: Page,
     previous_sink: Option<String>,
     error: String,
-    /// Ruta escrita para enviar un archivo.
-    path: String,
 }
 
 fn white(alpha: u8) -> Color32 {
@@ -546,38 +563,111 @@ impl Window {
 
     fn files(&mut self, ui: &mut egui::Ui) {
         self.permission(ui, "files", "Permitir el intercambio de archivos");
-        // Soltar un archivo sobre la ventana lo envía.
+        // Soltar archivos sobre la ventana los envía.
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             request(&format!("send {}", file.path().display()));
             self.updated = None;
         }
-        let transfer = self.status.transfer.clone();
-        glass(ui, "Enviar al teléfono", |ui| {
-            if ui.button("Elegir un archivo...").clicked() {
-                // El diálogo se abre en otro hilo para no congelar la ventana.
-                std::thread::spawn(|| {
-                    if let Some(path) = platform::pick_file() {
-                        request(&format!("send {path}"));
-                    }
-                });
-            }
-            note(ui, "También puedes arrastrarlo a la ventana o escribir su ruta:");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
-                if ui.button("Enviar").clicked() && !self.path.trim().is_empty() {
-                    request(&format!("send {}", self.path.trim().trim_matches('"')));
-                    self.updated = None;
-                }
-            });
-            if !transfer.is_empty() {
-                ui.label(RichText::new(&transfer).color(ACCENT));
-            }
-        });
+        self.drop_zone(ui);
+        ui.add_space(14.0);
+        if !self.status.transfer.is_empty() {
+            warning(ui, &self.status.transfer);
+            ui.add_space(10.0);
+        }
+        self.transfers(ui);
         let folder = platform::downloads();
         glass(ui, "Recibidos del teléfono", |ui| {
             note(ui, &format!("Se guardan en {}", folder.display()));
-            note(ui, "En la app: Archivos → Enviar un archivo.");
+            if ui.button("Abrir la carpeta").clicked() {
+                let _ = fs::create_dir_all(&folder);
+                platform::open(&folder);
+            }
         });
+    }
+
+    /// Zona grande para elegir (o soltar) lo que se envía al teléfono.
+    fn drop_zone(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let color = Color32::from_rgb(251, 146, 60);
+        let hovering = response.hovered() || ui.input(|i| !i.raw.hovered_files.is_empty());
+        let connected = self.status.active.is_some();
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(18),
+            tint(color, if hovering { 34 } else { 16 }),
+            Stroke::new(1.5, tint(color, if hovering { 200 } else { 90 })),
+            egui::StrokeKind::Inside,
+        );
+        let middle = rect.center();
+        badge(painter, Page::Files, color, egui::Rect::from_center_size(middle - egui::vec2(0.0, 30.0), egui::vec2(46.0, 46.0)));
+        let title = if platform::can_drop() {
+            "Arrastra archivos aquí o haz clic para elegirlos"
+        } else {
+            "Haz clic para elegir archivos"
+        };
+        let detail = if connected { "Se envían al teléfono conectado" } else { "Conecta el teléfono para enviar" };
+        text(painter, middle + egui::vec2(0.0, 16.0), egui::Align2::CENTER_CENTER, title, 15.5, TEXT);
+        text(painter, middle + egui::vec2(0.0, 40.0), egui::Align2::CENTER_CENTER, detail, 12.5, MUTED);
+        if response.clicked() {
+            // El diálogo se abre en otro hilo para no congelar la ventana.
+            std::thread::spawn(|| {
+                for path in platform::pick_files() {
+                    request(&format!("send {path}"));
+                }
+            });
+        }
+    }
+
+    fn transfers(&mut self, ui: &mut egui::Ui) {
+        if self.status.files.is_empty() {
+            return;
+        }
+        if self.status.files.iter().any(|f| f.state < 2) {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+            self.updated = None;
+        }
+        let mut order = "";
+        glass(ui, "Transferencias", |ui| {
+            for f in self.status.files.iter().rev() {
+                let way = if f.incoming { "Del teléfono" } else { "Al teléfono" };
+                let (state, color) = match f.state {
+                    0 => ("En espera".to_string(), MUTED),
+                    1 => (format!("{} de {}", size(f.done), size(f.total)), ACCENT),
+                    2 => (format!("Completado · {}", size(f.total)), Color32::from_rgb(52, 211, 153)),
+                    _ => (format!("No se completó: {}", f.detail), Color32::from_rgb(251, 113, 133)),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&f.name).color(TEXT));
+                    if f.incoming && f.state == 2 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Abrir").clicked() {
+                                platform::open(std::path::Path::new(&f.detail));
+                            }
+                        });
+                    }
+                });
+                ui.label(RichText::new(format!("{way} · {state}")).size(12.0).color(color));
+                if f.state == 1 {
+                    let part = f.done as f32 / f.total.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(part).fill(ACCENT).desired_height(8.0));
+                }
+                ui.add_space(10.0);
+            }
+            ui.horizontal(|ui| {
+                if self.status.files.iter().any(|f| !f.incoming && f.state < 2) && ui.button("Cancelar envíos").clicked() {
+                    order = "cancel";
+                }
+                if self.status.files.iter().any(|f| f.state >= 2) && ui.button("Limpiar lista").clicked() {
+                    order = "clear";
+                }
+            });
+        });
+        if !order.is_empty() {
+            request(order);
+            self.updated = None;
+        }
     }
 
     fn notices(&mut self, ui: &mut egui::Ui) {
@@ -688,6 +778,14 @@ impl Window {
                     ["module", m, a, u] => st.modules.push((m.into(), a == "1", u == "1")),
                     ["sensors", v] => st.sensors = v.into(),
                     ["transfer", v] => st.transfer = v.into(),
+                    ["file", incoming, state, done, total, name, detail] => st.files.push(FileRow {
+                        incoming: incoming == "1",
+                        state: state.parse().unwrap_or(3),
+                        done: done.parse().unwrap_or(0),
+                        total: total.parse().unwrap_or(0),
+                        name: name.into(),
+                        detail: detail.into(),
+                    }),
                     ["usb", n] => st.usb = n.parse().unwrap_or(0),
                     ["active", id, t] => st.active = Some((id.into(), t.into())),
                     ["device", id, name] => st.devices.push((id.into(), name.into())),
@@ -765,7 +863,7 @@ pub fn run() -> eframe::Result {
             visuals.widgets.hovered.weak_bg_fill = white(40);
             cc.egui_ctx.set_visuals(visuals);
             cc.egui_ctx.all_styles_mut(|style| style.spacing.button_padding = egui::vec2(14.0, 7.0));
-            Ok(Box::new(Window { status: Status::default(), updated: None, page: Page::Home, previous_sink: None, error: String::new(), path: String::new() }))
+            Ok(Box::new(Window { status: Status::default(), updated: None, page: Page::Home, previous_sink: None, error: String::new() }))
         }),
     )
 }
